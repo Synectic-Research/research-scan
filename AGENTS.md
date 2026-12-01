@@ -46,6 +46,7 @@ uv run research-scan init skills/research-scan/examples/brief.example.md --slug 
     --profile standard --json           # quick | standard | deep — the cost/recall dial
 cp skills/research-scan/examples/queries.example.json research/scans/<run>/queries.json  # [A]
 uv run research-scan retrieve --json      # add --no-cache to force fresh calls
+uv run research-scan retrieve --restart --json   # start over: clears every later stage's files
 #   [A] write screen.json from screen-batches/NN.json
 uv run research-scan expand --json
 #   [A] rewrite screen.json with the xNN batches added
@@ -310,6 +311,8 @@ From V1.1: `ScreenScore.criteria_hit`, `QueryType.gap`, `Query.target_criterion`
 `QueryPlan.round2`, the five coverage models (`CoverageFile`, `CoverageRound`, `CriterionCoverage`,
 `QueryYield`, `SeedPrecision`), and `Manifest.retrieval_round2` / `.expansion_round2` — all additive,
 so every pre-v0.2 run file still validates.
+From v0.6.5: `WindowBounds`, `RetrievalStats.window` / `.domain`, `ExpansionStats.window` and
+`ExpansionDropped.window` — additive too; all 68 earlier manifests in this repo still validate.
 `shortlist --max-outside-window` defaults to 12, not the spec's 5 — the smaller cap discarded
 screened-3 classics before reranking, demonstrated on the golden set.
 
@@ -474,6 +477,15 @@ preflight with exit 3 although every source probe passed. The config check now p
 and says so; the cache path, which every scan writes, keeps the write probe. Verified in a real
 Codex sandbox: `config path` OK (read-only), `cache path` OK, exit 0.
 
+**§14.8 and §11's "stages are idempotent" are narrowed, from v0.6.5, to the stages that do not
+grow the pool.** `coverage`, `shortlist`, `verify` and `emit` re-run with identical results, and so
+does `retrieve` until a later stage has run. `expand`, `retrieve --round 2` and `expand --round 2`
+read the pool they grew, so a second run stacked new additions on the first; each now exits 2
+naming what it found, and `retrieve` does too once a later stage exists. That widens §6's exit 2
+from "fix the file" to "fix the file, or start over": `retrieve --restart` clears every later
+stage's CLI-owned state once retrieval succeeds. §14.8's "an unchanged re-run makes no network
+calls" still holds for every re-run that is allowed.
+
 ## Patterns
 
 - **Files are the interface.** Every stage reads and writes JSON in the run directory, validated
@@ -511,11 +523,26 @@ Codex sandbox: `config path` OK (read-only), `cache path` OK, exit 0.
   `init.started_at`.
 - **Caps are totals for the run, not allowances per stage.** The out-of-window budget is the one
   part of the pool every stage wants to grow; V1.1's gap round quietly took a second full
-  allowance. `outside_window_spent` makes round 2 inherit what round 1 left — and round 1 counts
-  nothing, so re-running it stays idempotent.
+  allowance. `outside_window_spent` makes round 2 inherit what round 1 left; round 1 counts nothing
+  because it runs once (next bullet but one).
 - **A second round adds; it never subtracts.** `retrieve --round 2` caps its *additions* against a
   fresh budget and leaves round 1's pool whole. Re-capping the union would silently un-screen papers
   the agent had already scored, and `shortlist` would then reject the file it was handed.
+- **A stage that grows the pool runs once per round.** `expand`, `retrieve --round 2` and
+  `expand --round 2` read the pool they already grew, so a second run stacked a new set of
+  additions on the first: on 2026-12-01 a re-run of round-1 `expand` appended a second set, and
+  re-running the gap round's retrieval would have deleted its own batches. Each now exits 2 naming
+  what it found, and so does `retrieve` when later stages have run. `retrieve --restart` is the
+  one way back: once retrieval succeeds it deletes every later stage's CLI-owned files and resets
+  their manifest sections; `queries.json`, `screen.json` and `ranked.json` are never touched.
+  Self-repair (strip the expansion and re-run) was rejected: merges also enrich ids, abstracts and
+  authors, and that cannot be undone from the pool.
+- **A paper's cid is fixed once it is in the pool.** Later stages fold into the pool through
+  `merge_into_pool`, which never re-derives an admitted cid, never matches pool records against
+  each other and keeps their `outside_window` tags. `deduplicate(pool + incoming)` did all three:
+  a DOI that arrived for an arXiv-only paper moved it to a new cid and orphaned its screen score,
+  and any out-of-window paper a later stage found again lost its tag — 42 papers in 22 of the 67
+  local runs, in 10 of them only pinned anchors that a seed cited (`docs/measurements.md`).
 - **Each round owns its batch family, its log and its manifest section.** `NN` / `xNN` / `rNN` /
   `xrNN`; `retrieval-r2.log.jsonl`; `Manifest.retrieval_round2`. `write_batches` clears only its own
   glob and `StageLog` truncates on entry, so sharing either would have quietly destroyed round 1's
@@ -526,8 +553,9 @@ Codex sandbox: `config path` OK (read-only), `cache path` OK, exit 0.
   is not "good enough to emit". When no review clears the floor the slot goes to the next in-window
   candidate, and on topic 1 that swapped an off-topic meta-analysis for a golden-set paper.
 - **Anchors pin, filters yield.** Papers the brief names go in `queries.json.anchors`; they bypass
-  the §8.3 filters and §8.4 cap (window tags them), always seed expansion, and an unresolved anchor
-  is warned about, never silently dropped.
+  the §8.3 filters and §8.4 cap (the window tags one dated before it; one dated after it is kept
+  untagged and warned about), always seed expansion, and an unresolved anchor is warned about,
+  never silently dropped.
 - **Per-registrar DOI handling extends to identification.** A DOI-less record is identified via
   Crossref bibliographic search, accepted only at title ratio ≥ 95 and year ±1 — verified live that
   the search returns same-author-different-paper items, so the tight gate is the feature.

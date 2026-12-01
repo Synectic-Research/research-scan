@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import date
+from types import SimpleNamespace
 
 import pytest
 
@@ -13,6 +14,7 @@ from research_scan.schema import (
     Domain,
     Origin,
     Relation,
+    RunInfo,
     ScreenBatch,
     SourceName,
     WorkType,
@@ -602,3 +604,152 @@ def test_default_cap_scales_with_built_source_count():
     assert retrieve.scaled_max_candidates(2) == retrieve.DEFAULT_MAX_CANDIDATES == 450
     assert retrieve.scaled_max_candidates(3) == 675
     assert retrieve.scaled_max_candidates(0) == 225  # degenerate, never routed in practice
+
+
+# --- the window has three sides (0.6.5) ---------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("publication_date", "year", "expected"),
+    [
+        ("2019-01-01", 2019, "before"),
+        ("2024-06-01", 2024, "in"),
+        ("2026-09-01", 2026, "after"),  # the window ends 2026-08-18
+        (None, 2019, "before"),
+        (None, 2026, "in"),  # a year-only record in the end year is given the benefit
+        (None, 2027, "after"),
+        (None, None, "in"),
+        ("2027-05", 2027, "after"),  # malformed: falls back to the year, not waved through
+        ("2019-05", 2019, "before"),
+        ("not a date", None, "in"),
+        ("2023-08-01", 2023, "in"),  # both ends are inclusive days
+        ("2023-07-31", 2023, "before"),
+        ("2026-08-18", 2026, "in"),
+        ("2026-08-19", 2026, "after"),
+        (None, 2023, "in"),  # a year-only record in the start year is given the benefit too
+    ],
+)
+def test_window_position(publication_date, year, expected):
+    candidate = make_candidate(publication_date=publication_date, year=year)
+    assert retrieve.window_position(candidate, WINDOW) == expected
+
+
+def test_expansion_tags_earlier_papers_and_drops_later_ones():
+    """D4: tagging anything outside the window let post-`--to` papers in as foundational."""
+    kept, dropped = retrieve.apply_filters(
+        [
+            make_candidate(doi="10.1000/old", publication_date="2019-05-01", year=2019),
+            make_candidate(doi="10.1000/now", publication_date="2024-01-15", year=2024),
+            make_candidate(doi="10.1000/undated", publication_date=None, year=None),
+            make_candidate(doi="10.1000/late", publication_date="2026-09-01", year=2026),
+            make_candidate(doi="10.1000/late-year", publication_date=None, year=2027),
+            make_candidate(doi="10.1000/late-bad", publication_date="2027-05", year=2027),
+        ],
+        make_plan(),
+        WINDOW,
+        tag_outside_window=True,
+    )
+
+    assert [(c.ids.doi, c.outside_window) for c in kept] == [
+        ("10.1000/old", True),
+        ("10.1000/now", False),
+        ("10.1000/undated", False),
+    ]
+    assert dropped.window == 3
+
+
+def test_an_anchor_dated_after_the_window_is_kept_untagged_and_announced(caplog):
+    late = make_candidate(title="A later paper", doi="10.1000/late", publication_date="2026-12-01")
+    source = FakeAnchorSource(SourceName.openalex, by_doi={"10.1000/late": late})
+    plan = anchor_plan({"doi": "10.1000/late"})
+    events = []
+
+    with caplog.at_level("WARNING"):
+        resolved = retrieve.resolve_anchors(
+            plan.anchors,
+            {SourceName.openalex: source},
+            WINDOW,
+            on_event=lambda event, **fields: events.append(event),
+        )
+
+    assert len(resolved) == 1
+    assert resolved[0].outside_window is False  # pinned by the user, but never foundational
+    assert "anchor_after_window" in events
+    assert "after the window end" in caplog.text
+
+
+def _retrieve_with(monkeypatch, tmp_path, plan, adapter, *, round_=1, existing=None):
+    monkeypatch.setattr(retrieve, "build_sources", lambda names, client: {adapter.name: adapter})
+    info = RunInfo.model_validate(
+        {
+            "run_dir": str(tmp_path),
+            "slug": "t",
+            "date": "2026-08-18",
+            "brief_path": str(tmp_path / "brief.md"),
+            "defaults": {"domain": "behavioral"},
+        }
+    )
+    return retrieve.run_retrieve(
+        tmp_path,
+        info,
+        plan,
+        SimpleNamespace(settings=ANON),
+        sources=[adapter.name],
+        window=(date(2024, 6, 1), date(2026, 8, 18)),
+        options=retrieve.RetrieveOptions(round=round_),
+        existing=existing,
+    )
+
+
+def test_an_anchor_merged_with_a_query_hit_is_tagged_by_the_date_it_ends_up_with(
+    monkeypatch, tmp_path
+):
+    """A year-only query hit passes the window; the anchor's record supplies a pre-window date."""
+    plan = anchor_plan({"doi": "10.1000/shared"})
+    query = plan.queries[0].text
+    hit = make_candidate(title="Shared paper", doi="10.1000/shared", year=2024)
+    anchored = make_candidate(
+        title="Shared paper", doi="10.1000/shared", year=2024, publication_date="2024-02-10"
+    )
+    adapter = FakeAnchorSource(
+        SourceName.openalex, results={query: [hit]}, by_doi={"10.1000/shared": anchored}
+    )
+
+    result = _retrieve_with(monkeypatch, tmp_path, plan, adapter)
+
+    (paper,) = [c for c in result.candidates if c.ids.doi == "10.1000/shared"]
+    assert paper.publication_date == "2024-02-10"
+    assert paper.outside_window is True
+
+
+def test_an_anchor_whose_query_hit_is_dated_in_window_stays_untagged(monkeypatch, tmp_path):
+    plan = anchor_plan({"doi": "10.1000/shared"})
+    query = plan.queries[0].text
+    hit = make_candidate(title="Shared paper", doi="10.1000/shared", publication_date="2024-07-01")
+    anchored = make_candidate(
+        title="Shared paper", doi="10.1000/shared", year=2023, publication_date="2023-11-15"
+    )
+    adapter = FakeAnchorSource(
+        SourceName.openalex, results={query: [hit]}, by_doi={"10.1000/shared": anchored}
+    )
+
+    result = _retrieve_with(monkeypatch, tmp_path, plan, adapter)
+
+    (paper,) = [c for c in result.candidates if c.ids.doi == "10.1000/shared"]
+    assert paper.publication_date == "2024-07-01"
+    assert paper.outside_window is False
+
+
+def test_the_gap_round_does_not_resolve_anchors_again(monkeypatch, tmp_path):
+    payload = anchor_plan({"doi": "10.1000/pinned"}).model_dump(mode="json", by_alias=True)
+    payload["round2"] = [{"id": "G1", "type": "gap", "text": "thin area", "target_criterion": "C1"}]
+    plan = make_plan(**payload)
+    adapter = FakeAnchorSource(
+        SourceName.openalex,
+        by_doi={"10.1000/pinned": make_candidate(title="Pinned", doi="10.1000/pinned")},
+    )
+
+    _retrieve_with(monkeypatch, tmp_path, plan, adapter, round_=2, existing=[])
+
+    assert adapter.doi_lookups == []
+    assert adapter.calls == ["thin area"]

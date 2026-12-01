@@ -16,10 +16,11 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
+from typing import Literal
 
 from research_scan import run as run_module
 from research_scan.config import Settings
-from research_scan.dedup import deduplicate, title_similarity, with_cid
+from research_scan.dedup import deduplicate, merge_into_pool, title_similarity, with_cid
 from research_scan.http import HttpClient, auth_mode
 from research_scan.schema import (
     Anchor,
@@ -44,6 +45,9 @@ from research_scan.sources.arxiv import ArxivSource
 from research_scan.sources.base import Source
 from research_scan.sources.openalex import OpenAlexSource
 from research_scan.sources.s2 import S2Source
+
+#: Where a record's date falls against the publication window (see `window_position`).
+WindowPosition = Literal["before", "in", "after"]
 
 log = logging.getLogger(__name__)
 
@@ -258,7 +262,9 @@ def resolve_anchors(
     and recorded in the stage log, never silently dropped.
 
     Anchors bypass the §8.3 filters and the §8.4 cap: the user pinned them, which outranks our
-    heuristics. The window only *tags* them (`outside_window`), same as expansion references.
+    heuristics. The window only *tags* them: `outside_window` when dated before it, same as
+    expansion references. One dated after it is kept untagged and warned about — the user pinned it,
+    but it is not foundational, and on a past `--to` it is a paper from the scan's future.
     """
     resolved: list[Candidate] = []
     openalex = adapters.get(SourceName.openalex)
@@ -297,10 +303,23 @@ def resolve_anchors(
             )
             continue
 
+        position = window_position(candidate, window)
+        if position == "after":
+            log.warning(
+                "anchor is dated after the window end, kept untagged: %s (%s)",
+                candidate.title,
+                candidate.publication_date or candidate.year,
+            )
+            _emit(
+                on_event,
+                "anchor_after_window",
+                title=candidate.title,
+                date=candidate.publication_date or candidate.year,
+            )
         pinned = candidate.model_copy(
             update={
                 "origins": [Origin(source=source_used, relation=Relation.anchor, rank=index)],
-                "outside_window": not _in_window(candidate, window),
+                "outside_window": position == "before",
             }
         )
         resolved.append(with_cid(pinned))
@@ -339,7 +358,9 @@ def apply_filters(
     """Spec §8.3. Reasons are checked in a fixed order so each drop is counted exactly once.
 
     `tag_outside_window` is what expansion passes (§8.5): a reference published before the window
-    is the foundational paper the brief is missing, so it is marked rather than discarded.
+    is the foundational paper the brief is missing, so it is marked rather than discarded. A paper
+    dated after the window's end is dropped either way: it is never foundational, and on a past
+    `--to` admitting it would let the future into a retrospective scan.
     """
     patterns = [must_not_pattern(phrase) for phrase in plan.must_not if phrase.strip()]
     dropped = RetrievalDropped()
@@ -355,8 +376,9 @@ def apply_filters(
         if not include_all_types and (candidate.raw_type or "").casefold() in NON_SCHOLARLY_TYPES:
             dropped.type += 1
             continue
-        if not _in_window(candidate, window):
-            if not tag_outside_window:
+        position = window_position(candidate, window)
+        if position != "in":
+            if position == "after" or not tag_outside_window:
                 dropped.window += 1
                 continue
             candidate = candidate.model_copy(update={"outside_window": True})
@@ -373,22 +395,37 @@ def _matches_any(candidate: Candidate, patterns: list[re.Pattern[str]]) -> bool:
     return any(pattern.search(haystack) for pattern in patterns)
 
 
-def _in_window(candidate: Candidate, window: tuple[date, date]) -> bool:
-    """Belt and braces: both sources filter server-side, but a merged record can carry a new date.
+def window_position(candidate: Candidate, window: tuple[date, date]) -> WindowPosition:
+    """Where a record's date falls against the window: `before`, `in`, or `after`.
 
-    A record with no date at all is kept — dropping it would silently lose papers whose only sin is
-    thin metadata, and `verify` will resolve the real date later.
+    Belt and braces: both sources filter server-side, but a merged record can carry a new date.
+    The full date decides when it parses; a malformed one falls back to the year rather than
+    passing unchecked. A record with no date at all is `in` — dropping it would silently lose
+    papers whose only sin is thin metadata, and `verify` will resolve the real date later.
     """
     start, end = window
     if candidate.publication_date:
         try:
             published = date.fromisoformat(candidate.publication_date)
         except ValueError:
-            return True
-        return start <= published <= end
+            published = None
+        if published is not None:
+            return "before" if published < start else "after" if published > end else "in"
     if candidate.year is not None:
-        return start.year <= candidate.year <= end.year
-    return True
+        if candidate.year < start.year:
+            return "before"
+        return "after" if candidate.year > end.year else "in"
+    return "in"
+
+
+def _retag_anchor(candidate: Candidate, window: tuple[date, date]) -> Candidate:
+    """An anchored record is tagged by the date it carries; anything else passes through."""
+    if not any(origin.relation is Relation.anchor for origin in candidate.origins):
+        return candidate
+    tagged = window_position(candidate, window) == "before"
+    if tagged == candidate.outside_window:
+        return candidate
+    return candidate.model_copy(update={"outside_window": tagged})
 
 
 # --- §8.4 cap ---------------------------------------------------------------
@@ -476,8 +513,8 @@ def write_batches(
 ) -> list[str]:
     """Write `screen-batches/01.json`… (or `x01.json`… when expansion calls it, §9.3).
 
-    Only the caller's own series is cleared: re-running `retrieve` must not delete expansion's
-    batches, and re-running `expand` must not delete retrieval's.
+    Only the caller's own series is cleared, so one stage's batches never touch another's:
+    `retrieve` leaves expansion's `xNN` alone and `expand` leaves retrieval's `NN`.
     """
     batch_dir = Path(run_dir) / "screen-batches"
     batch_dir.mkdir(parents=True, exist_ok=True)
@@ -580,13 +617,17 @@ def run_retrieve(
     capped, dropped.cap = cap_round_robin(filtered, plan, options.max_candidates, queries=queries)
     _emit(on_event, "cap", kept=len(capped), dropped=dropped.cap)
 
-    if plan.anchors:
+    if plan.anchors and not gap_round:
         # Anchors join after the cap, on purpose: they are exempt from it, and dedup merges a
-        # query-found copy with its anchor so the paper carries both origins.
+        # query-found copy with its anchor so the paper carries both origins. Round 1 only: the
+        # gap round runs `plan.round2` and nothing else, and round 1 already pinned them.
         pinned = resolve_anchors(
             plan.anchors, adapters, window, cache=options.cache, on_event=on_event
         )
         capped, _anchor_dedup = deduplicate(capped + pinned)
+        # The merged record keeps the query hit's date when it had one and takes the anchor's
+        # otherwise, so an anchor's tag is re-read from the date it now carries.
+        capped = [_retag_anchor(candidate, window) for candidate in capped]
         _emit(on_event, "anchors", resolved=len(pinned), of=len(plan.anchors))
 
     for name in unavailable:
@@ -603,12 +644,10 @@ def run_retrieve(
         duration_s=round(time.monotonic() - started, 3),
     )
     if gap_round:
-        # Existing first, so round 1's order and cids are stable and its origins absorb anything
-        # the gap queries re-found.
-        known_cids = {candidate.cid for candidate in known}
-        merged, _ = deduplicate(known + capped)
-        additions = [c for c in merged if c.cid not in known_cids]
-        pool = [c for c in merged if c.cid in known_cids] + additions
+        # Round 1's pool keeps its order, cids and window tags, and its origins absorb anything the
+        # gap queries re-found (see `merge_into_pool`).
+        updated, additions, _ = merge_into_pool(known, capped)
+        pool = updated + additions
         _emit(on_event, "gap_round", known=len(known), added=len(additions))
     else:
         additions = capped

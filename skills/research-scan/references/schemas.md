@@ -111,7 +111,7 @@ One deduplicated work. The unit that flows from `retrieve` to `emit`.
 
 | Field | Type | Required | Default | Notes |
 |---|---|---|---|---|
-| `cid` | string | yes | — | First 12 hex of `sha1('<kind>:<value>')` for the highest-priority identifier (doi > arxiv > pmid > normalised title+year). Stable across runs. pattern `^[0-9a-f]{12}$` |
+| `cid` | string | yes | — | First 12 hex of `sha1('<kind>:<value>')` for the highest-priority identifier (doi > arxiv > pmid > normalised title+year) the paper had when it entered the pool. Fixed from then on: a later stage that adds a DOI to an arXiv-only paper keeps its `cid`, because `screen.json` is keyed on it. pattern `^[0-9a-f]{12}$` |
 | `title` | string | yes | — | — |
 | `abstract` | string or null | no | `null` | — |
 | `tldr` | string or null | no | `null` | Semantic Scholar's one-line summary, when present. |
@@ -231,6 +231,7 @@ Citation-graph expansion, then the ordered cut handed to the rerank step.
 | `retracted` | integer | no | `0` | — |
 | `must_not` | integer | no | `0` | — |
 | `type` | integer | no | `0` | Paratext, errata and datasets reached via the graph. |
+| `window` | integer | no | `0` | Dated after the window's end. Earlier papers are tagged `outside_window`, never dropped; a later one is never foundational, and on a past `--to` it would leak. |
 | `cap` | integer | no | `0` | — |
 
 ### Shortlist
@@ -248,7 +249,7 @@ A candidate carrying its screening score.
 
 | Field | Type | Required | Default | Notes |
 |---|---|---|---|---|
-| `cid` | string | yes | — | First 12 hex of `sha1('<kind>:<value>')` for the highest-priority identifier (doi > arxiv > pmid > normalised title+year). Stable across runs. pattern `^[0-9a-f]{12}$` |
+| `cid` | string | yes | — | First 12 hex of `sha1('<kind>:<value>')` for the highest-priority identifier (doi > arxiv > pmid > normalised title+year) the paper had when it entered the pool. Fixed from then on: a later stage that adds a DOI to an arXiv-only paper keeps its `cid`, because `screen.json` is keyed on it. pattern `^[0-9a-f]{12}$` |
 | `title` | string | yes | — | — |
 | `abstract` | string or null | no | `null` | — |
 | `tldr` | string or null | no | `null` | Semantic Scholar's one-line summary, when present. |
@@ -410,7 +411,7 @@ A candidate ⊕ its rerank ⊕ its verification ⊕ why it was selected. The shi
 
 | Field | Type | Required | Default | Notes |
 |---|---|---|---|---|
-| `cid` | string | yes | — | First 12 hex of `sha1('<kind>:<value>')` for the highest-priority identifier (doi > arxiv > pmid > normalised title+year). Stable across runs. pattern `^[0-9a-f]{12}$` |
+| `cid` | string | yes | — | First 12 hex of `sha1('<kind>:<value>')` for the highest-priority identifier (doi > arxiv > pmid > normalised title+year) the paper had when it entered the pool. Fixed from then on: a later stage that adds a DOI to an arXiv-only paper keeps its `cid`, because `screen.json` is keyed on it. pattern `^[0-9a-f]{12}$` |
 | `criteria` | object (string → integer (≥ 0, ≤ 3)) | yes | — | Sub-criterion id → 0–3. |
 | `overall` | integer | yes | — | Holistic 0–3, not an average of `criteria`. ≥ 0, ≤ 3 |
 | `evidence_level` | `systematic-review` · `meta-analysis` · `rct` · `prospective` · `observational` · `experimental` · `computational` · `qualitative` · `other` | yes | — | — |
@@ -484,12 +485,23 @@ The one-line audit trail printed in the ScanSummary.
 
 | Field | Type | Required | Default | Notes |
 |---|---|---|---|---|
+| `window` | [WindowBounds](#windowbounds) or null | no | `null` | The window this retrieval filtered against, resolved flag > `queries.json` > `manifest.defaults`. `defaults` keeps what `init` was given. |
+| `domain` | `behavioral` · `cs` · `biomed` · `general` or null | no | `null` | The resolved domain, which routes the sources unless `--sources` overrides it; `per_source` names the sources actually queried. |
 | `per_source` | object (string → [SourceStats](#sourcestats)) | no | empty | — |
 | `deduped_remaining` | integer | no | `0` | Candidates left immediately after dedup, before the §8.3 filters and the §8.4 cap. `Counts.deduped` is the *post-cap* pool and is usually smaller. |
 | `abstracts_present` | integer | no | `0` | Candidates carrying an abstract; the S1 gate wants ≥ 80 %. |
 | `dropped` | [RetrievalDropped](#retrievaldropped) | no | all defaults | — |
 | `cost_estimate_usd` | number | no | `0.0` | OpenAlex reports this per call. |
 | `duration_s` | number | no | `0.0` | — |
+
+### WindowBounds
+
+The publication window a stage filtered against, as the days it resolved to.
+
+| Field | Type | Required | Default | Notes |
+|---|---|---|---|---|
+| `start` | date | yes | — | — |
+| `end` | date | yes | — | Inclusive. A window with no `to` resolves to the day the stage ran. |
 
 ### RetrievalDropped
 
@@ -516,6 +528,7 @@ The one-line audit trail printed in the ScanSummary.
 
 | Field | Type | Required | Default | Notes |
 |---|---|---|---|---|
+| `window` | [WindowBounds](#windowbounds) or null | no | `null` | The window this expansion tagged and dropped against. |
 | `seeds` | integer | no | `0` | — |
 | `added` | integer | no | `0` | — |
 | `added_outside_window` | integer | no | `0` | — |

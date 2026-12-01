@@ -9,6 +9,71 @@ Every release below was gated on measurement. Where an entry says a change was r
 measurement that killed it is in [`docs/measurements.md`](docs/measurements.md), kept so the same
 idea is not retried blind.
 
+## [0.6.5] — 2026-12-01
+
+### Fixed
+
+A scan on 2026-12-01 found three defects in how a run's pool is kept, and the reviews of the fixes
+found two more. Each could lose a paper the agent had already scored, or put a paper in the wrong
+slot. Counts and how they were taken are in `docs/measurements.md`.
+
+- **Foundational papers keep their tag.** When expansion or the gap round found an out-of-window
+  paper again, it lost its `outside_window` tag and was treated as current work. The paper was
+  either a classic round 1 had admitted, or a pinned pre-window anchor that a seed cited. This hit
+  42 papers in 22 of the 67 runs in the maintainer's `research/scans/`. In 10 of those runs only anchors were affected, and 9 of the
+  10 had no gap round. One smoke run emitted an affected paper. Candidate recall ignores the tag,
+  so no golden-topic recall number moves.
+- **User-visible from this release:** a pre-window anchor that a seed cites stays foundational, as
+  the anchor rules always intended. It now competes for the `--foundational` slots and no longer
+  for the main ranking. Expect this on any brief that pins older papers.
+- **A paper keeps its `cid` once it is in the pool.** A later stage that found an arXiv-only paper
+  again with a DOI moved it to the DOI's `cid`. It came back as a new addition, and its screen
+  score was orphaned. Two pool papers could also collapse into one when a later record linked their
+  identifiers. Later stages now fold into the pool without re-keying it. This is reproduced in
+  tests; no local run shows it.
+- **The window has three sides.** Expansion tagged anything outside the window as foundational,
+  including papers dated *after* its end. With a past `--to`, that let later papers into a
+  retrospective scan, even the source paper itself.
+  - A paper with a full date after the window's end is now dropped and counted in the new
+    `ExpansionDropped.window`.
+  - A year-only record in the end year still passes, as it always has.
+  - A malformed date now falls back to the year instead of passing unchecked.
+  - An anchor dated after the window is kept untagged. That is reported only as a stderr warning
+    and an `anchor_after_window` event in `retrieval.log.jsonl`; a retrospective evaluation should
+    check that log.
+  - An anchor that merges with a query hit is tagged by the date the merged record carries.
+  - Anchors resolve in round 1 only.
+- **A stage that grows the pool runs once per round.**
+  - Re-running `expand` stacked a second set of additions on the first.
+  - Re-running the gap round's retrieval deleted its own batches.
+  - Re-running the gap round's expansion counted its additions twice.
+
+  `expand`, `retrieve --round 2` and `expand --round 2` now exit 2 naming what they found, and so
+  does `retrieve` once a later stage has run.
+- **`manifest.json` records what a run actually used.** `manifest.defaults` keeps what `init` was
+  given. Each retrieval section now also records the resolved window and domain, and each expansion
+  section the window, so a run whose `queries.json` overrode them says so.
+
+### Added
+
+- **`retrieve --restart`** starts a run over from retrieval.
+  - Once retrieval succeeds, it deletes every later stage's CLI-owned files, batches, logs and
+    manifest sections, and lists what it cleared.
+  - A failed retrieval leaves every later stage in place.
+  - `queries.json`, `screen.json` and `ranked.json` are never touched. It refuses while
+    `queries.json` still carries `round2` gap queries, which were written against the old pool.
+
+### Note
+
+A patch release. Defaults are unchanged.
+- **Clean runs.** On a run where none of the defects fired, the pool and its screening batches are
+  identical: a differential check of the new merge against the old one on 67 real local pools
+  agreed every time.
+- **Window.** Across 37 runs whose window could be resolved, no tagged paper is dated after the
+  window and none has a malformed date.
+- **What does move.** Runs where a defect fired: their tags, and for anchored briefs the
+  foundational/main split described above.
+
 ## [0.6.4] — 2026-11-02
 
 ### Changed

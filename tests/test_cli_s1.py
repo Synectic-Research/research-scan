@@ -12,7 +12,7 @@ import respx
 from typer.testing import CliRunner
 
 from conftest import FIXTURES, load_fixture, plan_payload
-from research_scan import http, run
+from research_scan import dedup, http, run
 from research_scan.cli import app
 from research_scan.schema import CandidatesFile, Manifest, RunInfo
 from research_scan.sources import openalex as openalex_module
@@ -608,6 +608,7 @@ def test_the_gap_round_records_its_own_manifest_section_and_log(workspace):
 
     manifest = Manifest.model_validate(json.loads((run_dir / "manifest.json").read_text()))
     assert manifest.retrieval_round2 is not None
+    assert manifest.retrieval_round2.window == round_one.retrieval.window is not None
     assert manifest.retrieval == round_one.retrieval  # round 1's section is never replaced
     assert manifest.counts.retrieved > round_one.counts.retrieved
     assert "retrieve-r2.started_at" in manifest.timestamps
@@ -625,3 +626,223 @@ def test_a_gap_round_without_round2_queries_exits_two(workspace):
 
     assert result.exit_code == 2
     assert "round2" in result.stdout + result.stderr
+
+
+@respx.mock
+def test_the_gap_round_keeps_a_round_one_tag_when_it_re_finds_the_paper(workspace):
+    """D2 at the gap round: S2 answers the gap query with round 1's papers again."""
+    run_dir = prepare_run(workspace, round2=[GAP_QUERY])
+    mock_gap_round()
+    assert runner.invoke(app, ["retrieve", "--json", "--quiet"]).exit_code == 0
+    path = run_dir / "candidates.json"
+    pool = CandidatesFile.model_validate(json.loads(path.read_text()))
+    target = next(c for c in pool.candidates if any(o.source.value == "s2" for o in c.origins))
+    tagged = [
+        c.model_copy(update={"outside_window": True}) if c.cid == target.cid else c
+        for c in pool.candidates
+    ]
+    path.write_text(pool.model_copy(update={"candidates": tagged}).model_dump_json(by_alias=True))
+
+    result = runner.invoke(app, ["retrieve", "--round", "2", "--json", "--quiet"])
+
+    assert result.exit_code == 0, result.stdout + result.stderr
+    after = {c.cid: c for c in CandidatesFile.model_validate_json(path.read_text()).candidates}
+    assert len(after[target.cid].origins) > len(target.origins)  # it really was re-found
+    assert after[target.cid].outside_window is True
+    assert [c.cid for c in pool.candidates] == list(after)[: len(pool.candidates)]
+
+
+@respx.mock
+def test_the_gap_round_keeps_a_round_one_cid_when_the_re_find_brings_a_doi(workspace):
+    """D5 at the gap round: a pool paper keyed on its title gains a DOI and keeps its cid."""
+    run_dir = prepare_run(workspace, round2=[GAP_QUERY])
+    mock_gap_round()
+    assert runner.invoke(app, ["retrieve", "--json", "--quiet"]).exit_code == 0
+    path = run_dir / "candidates.json"
+    pool = CandidatesFile.model_validate(json.loads(path.read_text()))
+    target = next(c for c in pool.candidates if any(o.source.value == "s2" for o in c.origins))
+    doi = target.ids.doi
+    assert doi is not None
+    no_doi = dedup.with_cid(
+        target.model_copy(update={"ids": target.ids.model_copy(update={"doi": None})})
+    )
+    assert no_doi.cid != target.cid  # keyed on its title now, not its DOI
+    rewritten = [no_doi if c.cid == target.cid else c for c in pool.candidates]
+    path.write_text(
+        pool.model_copy(update={"candidates": rewritten}).model_dump_json(by_alias=True)
+    )
+
+    result = runner.invoke(app, ["retrieve", "--round", "2", "--json", "--quiet"])
+
+    assert result.exit_code == 0, result.stdout + result.stderr
+    after = CandidatesFile.model_validate_json(path.read_text()).candidates
+    holders = [c for c in after if c.ids.doi == doi]
+    assert [c.cid for c in holders] == [no_doi.cid]  # one paper, under the cid it was scored by
+    assert [c.cid for c in after][: len(rewritten)] == [c.cid for c in rewritten]
+
+
+# --- re-running retrieval, and --restart (0.6.5) -----------------------------
+
+
+def _leave_later_stages(run_dir: Path) -> None:
+    """What expand, coverage, the gap round, shortlist, verify and emit leave behind."""
+    for name in (
+        "expanded.json",
+        "coverage.json",
+        "expanded-round2.json",
+        "shortlist.json",
+        "evidence.json",
+        "evidence.md",
+        "evidence.bib",
+        "expansion.log.jsonl",
+        "retrieval-r2.log.jsonl",
+        "verify.log.jsonl",
+    ):
+        (run_dir / name).write_text("{}")
+    for batch in ("x01.json", "r01.json", "xr01.json"):
+        (run_dir / "screen-batches" / batch).write_text("{}")
+    manifest = Manifest.model_validate(json.loads((run_dir / "manifest.json").read_text()))
+    run.write_manifest(
+        run_dir,
+        manifest.model_copy(
+            update={
+                "retrieval_round2": manifest.retrieval,
+                "counts": manifest.counts.model_copy(update={"expanded": 5, "shortlisted": 9}),
+                "timestamps": {
+                    **manifest.timestamps,
+                    "expand.started_at": "x",
+                    "expand-r2.finished_at": "x",
+                    "shortlist.started_at": "x",
+                },
+            }
+        ),
+    )
+
+
+AGENT_FILES = {"screen.json": '{"scores": []}', "ranked.json": "[]"}
+
+
+@respx.mock
+def test_retrieve_refuses_to_run_again_over_later_stages(workspace):
+    run_dir = prepare_run(workspace)
+    mock_both_sources()
+    assert runner.invoke(app, ["retrieve", "--json", "--quiet"]).exit_code == 0
+    _leave_later_stages(run_dir)
+    before = (run_dir / "candidates.json").read_text()
+
+    result = runner.invoke(app, ["retrieve", "--json", "--quiet"])
+
+    assert result.exit_code == 2
+    errors = json.loads(result.stderr)
+    assert "--restart" in errors["error"]
+    assert "found: expanded.json" in errors["errors"]
+    assert "found: manifest.retrieval_round2" in errors["errors"]
+    assert (run_dir / "candidates.json").read_text() == before
+
+
+@respx.mock
+def test_restart_clears_every_later_stage_and_keeps_the_agents_files(workspace):
+    run_dir = prepare_run(workspace)
+    mock_both_sources()
+    assert runner.invoke(app, ["retrieve", "--json", "--quiet"]).exit_code == 0
+    _leave_later_stages(run_dir)
+    for name, text in AGENT_FILES.items():
+        (run_dir / name).write_text(text)
+    queries = (run_dir / "queries.json").read_text()
+
+    result = runner.invoke(app, ["retrieve", "--restart", "--json", "--quiet"])
+
+    assert result.exit_code == 0, result.stdout + result.stderr
+    cleared = json.loads(result.stdout)["cleared"]
+    assert "expanded.json" in cleared and "screen-batches/xr01.json" in cleared
+    assert "manifest.retrieval_round2" in cleared
+    manifest = Manifest.model_validate(json.loads((run_dir / "manifest.json").read_text()))
+    assert run.traces(run_dir, manifest, run.AFTER_RETRIEVAL) == []
+    assert not (run_dir / "expansion.log.jsonl").exists()  # logs go too
+    assert manifest.retrieval is not None
+    assert (manifest.counts.expanded, manifest.counts.shortlisted) == (0, 0)
+    assert not any(key.startswith(("expand", "shortlist")) for key in manifest.timestamps)
+    assert "retrieve.started_at" in manifest.timestamps
+    for name, text in AGENT_FILES.items():
+        assert (run_dir / name).read_text() == text
+    assert (run_dir / "queries.json").read_text() == queries
+    assert (run_dir / "screen-batches" / "01.json").exists()
+    events = [json.loads(line)["event"] for line in (run_dir / "retrieval.log.jsonl").open()]
+    assert "restart" in events
+
+
+def test_a_restart_whose_retrieval_fails_keeps_the_run(workspace):
+    run_dir = prepare_run(workspace)
+    with respx.mock:
+        mock_both_sources()
+        assert runner.invoke(app, ["retrieve", "--json", "--quiet"]).exit_code == 0
+    _leave_later_stages(run_dir)
+
+    with respx.mock:
+        mock_both_sources(openalex_status=403, s2_status=403)
+        result = runner.invoke(app, ["retrieve", "--restart", "--no-cache", "--json", "--quiet"])
+
+    assert result.exit_code == 1
+    assert (run_dir / "expanded.json").exists()
+    assert (run_dir / "screen-batches" / "xr01.json").exists()
+
+
+def test_restart_does_not_combine_with_the_gap_round(workspace):
+    prepare_run(workspace, round2=[GAP_QUERY])
+
+    result = runner.invoke(app, ["retrieve", "--round", "2", "--restart", "--json", "--quiet"])
+
+    assert result.exit_code == 2
+    assert "--round 2" in result.stderr
+
+
+@respx.mock
+def test_the_gap_round_refuses_to_run_twice_and_keeps_its_batches(workspace):
+    """Re-running it found nothing new, deleted every rNN batch and stranded its papers."""
+    run_dir = prepare_run(workspace, round2=[GAP_QUERY])
+    mock_gap_round()
+    runner.invoke(app, ["retrieve", "--json", "--quiet"])
+    assert runner.invoke(app, ["retrieve", "--round", "2", "--json", "--quiet"]).exit_code == 0
+    batches = sorted(p.name for p in (run_dir / "screen-batches").glob("r*.json"))
+    assert batches
+
+    result = runner.invoke(app, ["retrieve", "--round", "2", "--json", "--quiet"])
+
+    assert result.exit_code == 2
+    assert "found: manifest.retrieval_round2" in json.loads(result.stderr)["errors"]
+    assert sorted(p.name for p in (run_dir / "screen-batches").glob("r*.json")) == batches
+
+
+@respx.mock
+def test_the_manifest_records_the_window_and_domain_retrieval_actually_used(workspace):
+    """D3: `defaults` held init's values while queries.json overrode them, and nothing said so."""
+    run_dir = prepare_run(workspace, window={"from": "2024-01", "to": "2024-12"}, domain="general")
+    mock_both_sources()
+
+    result = runner.invoke(app, ["retrieve", "--json", "--quiet"])
+
+    assert result.exit_code == 0, result.stdout + result.stderr
+    printed = json.loads(result.stdout)["retrieval"]
+    assert (printed["domain"], printed["window"]["end"]) == ("general", "2024-12-31")
+    manifest = Manifest.model_validate(json.loads((run_dir / "manifest.json").read_text()))
+    assert manifest.defaults.domain.value == "behavioral"  # init's record is left alone
+    assert manifest.retrieval.domain.value == "general"
+    assert manifest.retrieval.window.model_dump(mode="json") == {
+        "start": "2024-01-01",
+        "end": "2024-12-31",
+    }
+
+
+@respx.mock
+def test_restart_refuses_while_queries_json_still_carries_gap_queries(workspace):
+    """`coverage` reads `round2` as the round, so a restarted pool would get no gap advice."""
+    run_dir = prepare_run(workspace, round2=[GAP_QUERY])
+    mock_gap_round()
+    assert runner.invoke(app, ["retrieve", "--json", "--quiet"]).exit_code == 0
+    _leave_later_stages(run_dir)
+
+    result = runner.invoke(app, ["retrieve", "--restart", "--json", "--quiet"])
+
+    assert result.exit_code == 2
+    assert "Remove `round2`" in json.loads(result.stderr)["error"]
+    assert (run_dir / "expanded.json").exists()  # nothing was cleared

@@ -165,7 +165,8 @@ Copy every paper or author the brief names into `anchors`, one entry per paper:
 
 A DOI resolves unambiguously and is always preferred; a title must match a live record at ratio
 ≥ 95, so give the real title, not a paraphrase. Anchored papers are pinned into the candidate pool
-(they bypass the filters and the cap; an out-of-window anchor is tagged, not dropped), and
+(they bypass the filters and the cap; an anchor dated before the window is tagged, not dropped, and
+one dated after it is kept untagged with a warning), and
 expansion **always** seeds from them — references, citations and recommendations all grow from
 what the brief already trusts. When the brief names an author rather than a paper, anchor that
 author's most on-point paper if you know it with confidence; do not guess DOIs.

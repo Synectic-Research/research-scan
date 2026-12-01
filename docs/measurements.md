@@ -1097,3 +1097,45 @@ documented path only on **end-to-end golden non-inferiority against a fresh mult
 conversational control**, on both topics. Cost is not a promotion criterion: the arc above is
 exactly the shape of evidence — 979 s to 72.6 s (13.5×), a quarter of the cost, and quality that
 the same evidence cannot yet call equal — that a cost bar would have waved through.
+
+## v0.6.5 — pool integrity (2026-12-01)
+
+A scan on 2026-12-01 (`research/scans/2026-12-01-derivation-verification`) reported three defects
+in how a run's pool is kept. The reviews of the fixes found two more. These are the counts behind
+the CHANGELOG, each with the method that produced it, run over the maintainer's local
+`research/scans/` (most run directories are not tracked in git, so the counts cannot be re-derived
+from a clone).
+
+### MEASURED — how often each defect fired
+
+- **Tags stripped (D2).**
+  - Method: for every run directory with screening batches (67), compare each paper's
+    `outside_window` in the batch that admitted it with its value in `candidates.json`.
+  - Result: 42 papers in 22 runs lost the tag.
+  - In 12 runs the papers were classics admitted by round-1 expansion and found again by the gap
+    round; every one of those runs has a round 2.
+  - In the other 10 runs only pinned anchors lost the tag, stripped by round-1 expansion when a
+    seed's references found them again; 9 of the 10 have no gap round.
+  - The reporting run lost 8: 7 classics and 1 anchor.
+  - Effect on output: one emitted packet (`2026-08-27-v060-smoke-t1b`, rank 4). In
+    `2026-12-01-evidence-engine`, three anchors from 2009, 2020 and 2023 sat in
+    `shortlist.in_window`.
+  - Candidate recall reads no tag, so no recall number moves.
+- **cid re-keyed (D5).**
+  - Reproduced in tests; no local run shows it, since no admitted batch cid is missing from its
+    pool.
+  - A first heuristic count of "9 additions in 7 runs" was wrong: those were expansion papers that
+    gap queries found again later, which is a legitimate merge.
+- **Post-window papers tagged foundational (D4).**
+  - Method: across the 37 runs whose window could be resolved from `queries.json` or
+    `manifest.defaults`, look for tagged papers dated after their window's end and for malformed
+    dates.
+  - Result: 0 of 1,377 tagged papers, and no malformed dates. The sources emit full ISO dates or
+    null.
+
+### MEASURED — the new merge moves nothing where no defect applies
+
+- Method: for each of the 67 local pools, three trials. Each trial splits off the last 10–30
+  records as incoming, adds 10 copies of earlier records carrying a new citation origin, shuffles,
+  and compares `merge_into_pool(head, incoming)` with the old `deduplicate(head + incoming)`.
+- Result: 201 of 201 trials identical, in order, cids, tags and origins.

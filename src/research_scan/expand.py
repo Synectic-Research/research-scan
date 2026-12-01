@@ -5,7 +5,8 @@ The research this tool is built on is unanimous that multi-query search alone is
 ceiling and graph traversal is what breaks it (§2, findings 1 and 3). Three moves per run:
 
 * **references** of each seed — where the seed's own argument came from, so this is where the
-  foundational papers live. Their dates are *tagged* `outside_window`, never dropped.
+  foundational papers live. A date before the window is *tagged* `outside_window`, never
+  dropped; one after the window's end is dropped and counted, since it is never foundational.
 * **citations** of each seed, newest first and inside the window — who has answered it since.
 * **recommendations** for the whole seed set in one call — S2's "papers like these".
 
@@ -27,7 +28,7 @@ from pathlib import Path
 
 from research_scan import run as run_module
 from research_scan.config import Settings
-from research_scan.dedup import deduplicate, with_cid
+from research_scan.dedup import merge_into_pool
 from research_scan.http import auth_mode
 from research_scan.retrieve import apply_filters, write_batches
 from research_scan.schema import (
@@ -48,6 +49,9 @@ log = logging.getLogger(__name__)
 DEFAULT_SEEDS = 15
 DEFAULT_MAX_NEW = 100
 DEFAULT_MAX_OUTSIDE_WINDOW = 20
+
+#: The origin relations only citation-graph expansion produces.
+GRAPH_RELATIONS = frozenset({Relation.references, Relation.citations, Relation.recommendations})
 REFERENCES_PER_SEED = 30
 CITATIONS_PER_SEED = 30
 RECOMMENDATIONS_LIMIT = 40
@@ -84,9 +88,9 @@ def outside_window_spent(run_dir: Path, round_: int) -> int:
     """Out-of-window admissions an *earlier* round already made (v0.2.1).
 
     The profile's `max_outside_window` is a total for the run, so the gap round gets what round 1
-    left rather than a second full allowance. Round 1 counts nothing — re-running it replaces its
-    own admissions rather than adding to them, and a stage that is not idempotent cannot be
-    re-run, which §14.8 requires.
+    left rather than a second full allowance. Round 1 counts nothing because it runs once: the
+    CLI refuses a second round-1 `expand`, and `retrieve --restart` clears its admissions with
+    everything else.
     """
     if round_ < 2:
         return 0
@@ -320,11 +324,9 @@ def run_expand(
     )
 
     # Dedup against what retrieval already had: an "addition" that is already in the pool is not
-    # new, it is another origin on a paper we know — and origin count is a ranking signal.
-    known_cids = {candidate.cid for candidate in existing}
-    merged, _ = deduplicate(list(existing) + [with_cid(candidate) for candidate in raw])
-    additions = [candidate for candidate in merged if candidate.cid not in known_cids]
-    updated_existing = [candidate for candidate in merged if candidate.cid in known_cids]
+    # new, it is another origin on a paper we know — and origin count is a ranking signal. The pool
+    # keeps its cids and window tags (see `merge_into_pool`): the agent has scored those cids.
+    updated_existing, additions, _ = merge_into_pool(list(existing), raw)
 
     kept, dropped_counts = apply_filters(
         additions,
@@ -337,6 +339,7 @@ def run_expand(
         retracted=dropped_counts.retracted,
         must_not=dropped_counts.must_not,
         type=dropped_counts.type,
+        window=dropped_counts.window,
     )
 
     in_window = rank_additions([c for c in kept if not c.outside_window], anchor.year)

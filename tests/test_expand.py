@@ -661,3 +661,165 @@ def test_expansion_records_the_auth_mode_of_both_graph_sources(prepared):
 
     assert result.stats.auth == {"s2": "key", "openalex": "anon"}
     assert ("auth", {"s2": "key", "openalex": "anon"}) in events
+
+
+# --- the pool stays the pool (0.6.5) ------------------------------------------
+
+
+def test_a_screened_paper_that_gains_a_doi_is_not_re_added(prepared):
+    """D5: a graph hit carrying a DOI must not re-key an arXiv-only paper the agent scored."""
+    run_dir, info, seed = prepared
+    screened = with_cid(make_candidate(title="Graph rewiring", arxiv="2401.00001"))
+    hit = graph_candidate(
+        "Graph rewiring", seed.cid, Relation.citations, arxiv="2401.00001", doi="10.1000/rewire"
+    )
+
+    result = expand.run_expand(
+        run_dir,
+        info,
+        make_plan(),
+        [seed, screened],
+        screen_of(**{seed.cid: 3, screened.cid: 1}),
+        FakeGraph(citations={seed.cid: [hit]}),
+        FakeGraph(),
+        settings=settings_for(S2_API_KEY="fake-s2-key-wxyz"),
+        window=WINDOW,
+        options=expand.ExpandOptions(),
+        anchor=ANCHOR,
+    )
+
+    assert result.expanded.added == []
+    written = json.loads((run_dir / "candidates.json").read_text())["candidates"]
+    assert [c["cid"] for c in written] == [seed.cid, screened.cid]
+    assert written[1]["ids"]["doi"] == "10.1000/rewire"
+
+
+def test_a_seed_that_gains_a_doi_keeps_the_cid_its_origins_point_at(prepared):
+    """D5 inside one stage: `expanded.seeds` and every `seed_id` must still join to the pool."""
+    run_dir, info, _ = prepared
+    seed = with_cid(make_candidate(title="Seed preprint", arxiv="2401.00009"))
+    other = with_cid(make_candidate(title="Other seed", doi="10.1000/other-seed"))
+    seed_with_doi = graph_candidate(
+        "Seed preprint", other.cid, Relation.citations, arxiv="2401.00009", doi="10.1000/seed-vor"
+    )
+    child = graph_candidate("Citing work", seed.cid, Relation.citations, doi="10.1000/child")
+
+    result = expand.run_expand(
+        run_dir,
+        info,
+        make_plan(),
+        [seed, other],
+        screen_of(**{seed.cid: 3, other.cid: 3}),
+        FakeGraph(citations={seed.cid: [child], other.cid: [seed_with_doi]}),
+        FakeGraph(),
+        settings=settings_for(S2_API_KEY="fake-s2-key-wxyz"),
+        window=WINDOW,
+        options=expand.ExpandOptions(),
+        anchor=ANCHOR,
+    )
+
+    pool = {c["cid"] for c in json.loads((run_dir / "candidates.json").read_text())["candidates"]}
+    assert set(result.expanded.seeds) <= pool
+    written = json.loads((run_dir / "candidates.json").read_text())["candidates"]
+    seed_ids = {o["seed_id"] for c in written for o in c["origins"] if o["seed_id"]}
+    assert seed_ids <= pool
+
+
+def test_a_tagged_classic_found_again_by_expansion_stays_tagged(prepared):
+    """D2: a classic re-found by a seed's references used to lose its tag."""
+    run_dir, info, seed = prepared
+    classic = with_cid(
+        make_candidate(title="Classic study", doi="10.1000/classic", year=2001)
+    ).model_copy(update={"outside_window": True})
+    again = graph_candidate(
+        "Classic study", seed.cid, Relation.references, doi="10.1000/classic", year=2001
+    )
+
+    expand.run_expand(
+        run_dir,
+        info,
+        make_plan(),
+        [seed, classic],
+        screen_of(**{seed.cid: 3, classic.cid: 0}),
+        FakeGraph(references={seed.cid: [again]}),
+        FakeGraph(),
+        settings=settings_for(S2_API_KEY="fake-s2-key-wxyz"),
+        window=WINDOW,
+        options=expand.ExpandOptions(),
+        anchor=ANCHOR,
+    )
+
+    written = {
+        c["cid"]: c for c in json.loads((run_dir / "candidates.json").read_text())["candidates"]
+    }
+    assert written[classic.cid]["outside_window"] is True
+    assert len(written[classic.cid]["origins"]) == 2
+
+
+def test_a_graph_hit_dated_after_the_window_is_dropped_and_counted(prepared):
+    """D4: S2 recommendations take no window, so a later paper used to arrive as foundational."""
+    run_dir, info, seed = prepared
+    later = graph_candidate(
+        "From the scan's future",
+        seed.cid,
+        Relation.recommendations,
+        doi="10.1000/later",
+        year=2027,
+        publication_date="2027-01-10",
+    )
+
+    result = expand.run_expand(
+        run_dir,
+        info,
+        make_plan(),
+        [seed],
+        screen_of(**{seed.cid: 3}),
+        FakeGraph(recommendations=[later]),
+        FakeGraph(),
+        settings=settings_for(S2_API_KEY="fake-s2-key-wxyz"),
+        window=WINDOW,
+        options=expand.ExpandOptions(),
+        anchor=ANCHOR,
+    )
+
+    assert result.expanded.added == [] and result.expanded.added_outside_window == []
+    assert result.expanded.dropped.window == 1
+    assert result.stats.dropped.window == 1
+    pool = json.loads((run_dir / "candidates.json").read_text())["candidates"]
+    assert [c["cid"] for c in pool] == [seed.cid]
+
+
+def test_a_pinned_pre_window_anchor_a_seed_cites_stays_foundational(prepared):
+    """D2 in round 1: retrieval tags the anchor; a seed's references used to strip the tag."""
+    run_dir, info, seed = prepared
+    anchor = with_cid(
+        make_candidate(
+            title="Save More Tomorrow",
+            doi="10.1086/380085",
+            year=2004,
+            publication_date="2004-02-01",
+            origins=[Origin(source=SourceName.openalex, relation=Relation.anchor, rank=0)],
+        )
+    ).model_copy(update={"outside_window": True})
+    cited = graph_candidate(
+        "Save More Tomorrow", seed.cid, Relation.references, doi="10.1086/380085", year=2004
+    )
+
+    expand.run_expand(
+        run_dir,
+        info,
+        make_plan(),
+        [seed, anchor],
+        screen_of(**{seed.cid: 3, anchor.cid: 3}),
+        FakeGraph(references={seed.cid: [cited]}),
+        FakeGraph(),
+        settings=settings_for(S2_API_KEY="fake-s2-key-wxyz"),
+        window=WINDOW,
+        options=expand.ExpandOptions(),
+        anchor=ANCHOR,
+    )
+
+    written = {
+        c["cid"]: c for c in json.loads((run_dir / "candidates.json").read_text())["candidates"]
+    }
+    assert written[anchor.cid]["outside_window"] is True

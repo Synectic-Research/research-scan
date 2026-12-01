@@ -237,10 +237,13 @@ Run `research-scan mcp --help` for the other transport.
 
 ## How it works
 
-Each stage is idempotent and re-runnable: change `queries.json` or pass a flag and re-run from the
-stage it affects. The CLI owns `candidates.json`, `shortlist.json`, `manifest.json` and
-`evidence.*`; the agent owns `queries.json`, `screen.json` and `ranked.json`. Neither edits the
-other's files.
+`coverage`, `shortlist`, `verify` and `emit` are idempotent: change a flag and re-run them. So is
+`retrieve` until a later stage has run. The stages that grow the pool run once per round — `expand`,
+`retrieve --round 2` and `expand --round 2` — and refuse a second run with exit 2, naming what they
+found. To start over from retrieval, run `research-scan retrieve --restart`: once retrieval succeeds
+it deletes every later stage's CLI-owned files and keeps `queries.json`, `screen.json` and
+`ranked.json`. The CLI owns `candidates.json`, `shortlist.json`, `manifest.json` and `evidence.*`;
+the agent owns `queries.json`, `screen.json` and `ranked.json`. Neither edits the other's files.
 
 ### Purpose
 

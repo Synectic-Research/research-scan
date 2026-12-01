@@ -20,6 +20,7 @@ from research_scan.schema import (
     Evidence,
     Manifest,
     Ranked,
+    RetrievalStats,
     RunInfo,
     Shortlist,
 )
@@ -620,3 +621,206 @@ def test_the_out_of_window_cap_is_a_total_for_the_run(workspace):
 
     assert expand.outside_window_spent(run_dir, 2) == 3
     assert expand.outside_window_spent(run_dir, 1) == 0
+
+
+# --- expand runs once per round (0.6.5) ---------------------------------------
+
+
+def _mock_one_citation() -> None:
+    respx.get(url__regex=r".*/references").mock(return_value=httpx.Response(200, json={"data": []}))
+    respx.get(url__regex=r".*/citations").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "citingPaper": {
+                            "paperId": "new",
+                            "title": "A 2025 answer",
+                            "year": 2025,
+                            "publicationDate": "2025-05-01",
+                            "citationCount": 4,
+                            "externalIds": {"DOI": "10.1000/answer"},
+                        }
+                    }
+                ]
+            },
+        )
+    )
+    respx.post(s2_module.RECOMMENDATIONS_URL).mock(
+        return_value=httpx.Response(200, json={"recommendedPapers": []})
+    )
+
+
+@respx.mock
+def test_expand_refuses_a_second_round_one_run_and_changes_nothing(workspace):
+    """D1: the re-run read its own additions as the pool and admitted the next set on top."""
+    seed = candidate_payload("seed")
+    run_dir = make_run(workspace, [seed], screen=screen_payload((seed["cid"], 3)))
+    _mock_one_citation()
+    assert runner.invoke(app, ["expand", "--json", "--quiet"]).exit_code == 0
+    before = {name: (run_dir / name).read_text() for name in ("candidates.json", "expanded.json")}
+
+    result = runner.invoke(app, ["expand", "--json", "--quiet"])
+
+    assert result.exit_code == 2
+    errors = json.loads(result.stderr)
+    assert "retrieve --restart" in errors["error"]
+    assert "found: expanded.json" in errors["errors"]
+    assert {name: (run_dir / name).read_text() for name in before} == before
+
+
+@respx.mock
+def test_an_expansion_that_added_nothing_still_counts_as_run(workspace):
+    seed = candidate_payload("seed")
+    run_dir = make_run(workspace, [seed], screen=screen_payload((seed["cid"], 3)))
+    respx.get(url__regex=r".*/(references|citations)").mock(
+        return_value=httpx.Response(200, json={"data": []})
+    )
+    respx.post(s2_module.RECOMMENDATIONS_URL).mock(
+        return_value=httpx.Response(200, json={"recommendedPapers": []})
+    )
+    assert runner.invoke(app, ["expand", "--json", "--quiet"]).exit_code == 0
+    assert json.loads((run_dir / "expanded.json").read_text())["added"] == []
+
+    assert runner.invoke(app, ["expand", "--json", "--quiet"]).exit_code == 2
+
+
+def test_graph_origins_without_expanded_json_still_block_round_one(workspace):
+    """An expand that died between writing candidates.json and expanded.json left this state."""
+    seed = candidate_payload("seed")
+    child = candidate_payload(
+        "child",
+        origins=[{"source": "s2", "relation": "citations", "seed_id": seed["cid"], "rank": 0}],
+    )
+    make_run(workspace, [seed, child], screen=screen_payload((seed["cid"], 3), (child["cid"], 1)))
+
+    result = runner.invoke(app, ["expand", "--json", "--quiet"])
+
+    assert result.exit_code == 2
+    assert "found: citation-graph origins in candidates.json" in json.loads(result.stderr)["errors"]
+
+
+@respx.mock
+def test_an_anchor_is_not_mistaken_for_an_earlier_expansion(workspace):
+    seed = candidate_payload(
+        "seed", origins=[{"source": "openalex", "relation": "anchor", "rank": 0}]
+    )
+    make_run(workspace, [seed], screen=screen_payload((seed["cid"], 3)))
+    _mock_one_citation()
+
+    assert runner.invoke(app, ["expand", "--json", "--quiet"]).exit_code == 0
+
+
+def test_the_gap_rounds_expansion_refuses_a_second_run(workspace):
+    """D1 at round 2, which also added its count to `counts.expanded` a second time."""
+    seed = candidate_payload("seed")
+    run_dir = make_run(workspace, [seed], screen=screen_payload((seed["cid"], 3)))
+    (run_dir / "expanded-round2.json").write_text("{}")
+    (run_dir / "screen-batches").mkdir(exist_ok=True)
+    (run_dir / "screen-batches" / "xr01.json").write_text("{}")
+
+    result = runner.invoke(app, ["expand", "--round", "2", "--json", "--quiet"])
+
+    assert result.exit_code == 2
+    errors = json.loads(result.stderr)["errors"]
+    assert "found: expanded-round2.json" in errors
+    assert "found: screen-batches/xrNN.json (1)" in errors
+
+
+def test_an_expand_that_failed_leaves_only_a_log_and_can_run_again(workspace):
+    """Logs never count as state: a stage that found nothing to grow from must stay runnable."""
+    seed = candidate_payload("seed")
+    run_dir = make_run(workspace, [seed], screen=screen_payload((seed["cid"], 1)))
+    assert runner.invoke(app, ["expand", "--json", "--quiet"]).exit_code == 1
+    assert (run_dir / "expansion.log.jsonl").exists()
+    (run_dir / "screen.json").write_text(json.dumps(screen_payload((seed["cid"], 3))))
+
+    with respx.mock:
+        _mock_one_citation()
+        result = runner.invoke(app, ["expand", "--json", "--quiet"])
+
+    assert result.exit_code == 0, result.stdout + result.stderr
+
+
+def test_every_footprint_names_real_manifest_sections_and_stage_stamps():
+    """A typo here would make a guard blind or leave a section behind on --restart."""
+    stamped = {"retrieve-r2", "expand", "expand-r2", "coverage", "shortlist", "verify", "emit"}
+    for footprint in run.AFTER_RETRIEVAL:
+        assert set(footprint.sections) <= set(Manifest.model_fields)
+        assert set(footprint.timestamps) <= stamped
+    covered = {name for footprint in run.AFTER_RETRIEVAL for name in footprint.sections}
+    assert covered == set(Manifest.model_fields) - {
+        "run",
+        "defaults",
+        "retrieval",
+        "counts",
+        "tool_version",
+        "timestamps",
+    }
+
+
+@pytest.mark.parametrize(
+    ("trace", "expected"),
+    [
+        ("x-batch", "found: screen-batches/xNN.json (1)"),
+        ("expansion-section", "found: manifest.expansion"),
+        ("gap-retrieval", "found: manifest.retrieval_round2"),
+    ],
+)
+def test_each_trace_alone_blocks_a_second_round_one_expansion(workspace, trace, expected):
+    seed = candidate_payload("seed")
+    run_dir = make_run(workspace, [seed], screen=screen_payload((seed["cid"], 3)))
+    manifest = Manifest.model_validate(json.loads((run_dir / "manifest.json").read_text()))
+    if trace == "x-batch":
+        (run_dir / "screen-batches").mkdir()
+        (run_dir / "screen-batches" / "x01.json").write_text("{}")
+    elif trace == "expansion-section":
+        run.write_manifest(run_dir, manifest.model_copy(update={"expansion": _expansion_stats()}))
+    else:
+        run.write_manifest(
+            run_dir, manifest.model_copy(update={"retrieval_round2": RetrievalStats()})
+        )
+
+    result = runner.invoke(app, ["expand", "--json", "--quiet"])
+
+    assert result.exit_code == 2
+    assert json.loads(result.stderr)["errors"] == [expected]
+
+
+def test_the_gap_rounds_expansion_section_alone_blocks_a_second_run(workspace):
+    seed = candidate_payload("seed")
+    run_dir = make_run(workspace, [seed], screen=screen_payload((seed["cid"], 3)))
+    manifest = Manifest.model_validate(json.loads((run_dir / "manifest.json").read_text()))
+    run.write_manifest(
+        run_dir, manifest.model_copy(update={"expansion_round2": _expansion_stats()})
+    )
+
+    result = runner.invoke(app, ["expand", "--round", "2", "--json", "--quiet"])
+
+    assert result.exit_code == 2
+    assert json.loads(result.stderr)["errors"] == ["found: manifest.expansion_round2"]
+
+
+def test_the_gap_rounds_expansion_blocks_running_its_retrieval_again(workspace):
+    seed = candidate_payload("seed")
+    run_dir = make_run(workspace, [seed])
+    (run_dir / "queries.json").write_text(
+        json.dumps(
+            plan_payload(
+                round2=[{"id": "G1", "type": "gap", "text": "thin", "target_criterion": "C1"}]
+            )
+        )
+    )
+    (run_dir / "expanded-round2.json").write_text("{}")
+
+    result = runner.invoke(app, ["retrieve", "--round", "2", "--json", "--quiet"])
+
+    assert result.exit_code == 2
+    assert json.loads(result.stderr)["errors"] == ["found: expanded-round2.json"]
+
+
+def _expansion_stats():
+    from research_scan.schema import ExpansionStats
+
+    return ExpansionStats(seeds=1, added=0, added_outside_window=0, duration_s=0.0)

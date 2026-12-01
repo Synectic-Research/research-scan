@@ -513,8 +513,8 @@ def write_batches(
 ) -> list[str]:
     """Write `screen-batches/01.json`… (or `x01.json`… when expansion calls it, §9.3).
 
-    Only the caller's own series is cleared: re-running `retrieve` must not delete expansion's
-    batches, and re-running `expand` must not delete retrieval's.
+    Only the caller's own series is cleared, so one stage's batches never touch another's:
+    `retrieve` leaves expansion's `xNN` alone and `expand` leaves retrieval's `NN`.
     """
     batch_dir = Path(run_dir) / "screen-batches"
     batch_dir.mkdir(parents=True, exist_ok=True)

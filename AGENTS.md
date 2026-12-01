@@ -46,6 +46,7 @@ uv run research-scan init skills/research-scan/examples/brief.example.md --slug 
     --profile standard --json           # quick | standard | deep — the cost/recall dial
 cp skills/research-scan/examples/queries.example.json research/scans/<run>/queries.json  # [A]
 uv run research-scan retrieve --json      # add --no-cache to force fresh calls
+uv run research-scan retrieve --restart --json   # start over: clears every later stage's files
 #   [A] write screen.json from screen-batches/NN.json
 uv run research-scan expand --json
 #   [A] rewrite screen.json with the xNN batches added
@@ -511,11 +512,20 @@ Codex sandbox: `config path` OK (read-only), `cache path` OK, exit 0.
   `init.started_at`.
 - **Caps are totals for the run, not allowances per stage.** The out-of-window budget is the one
   part of the pool every stage wants to grow; V1.1's gap round quietly took a second full
-  allowance. `outside_window_spent` makes round 2 inherit what round 1 left — and round 1 counts
-  nothing, so re-running it stays idempotent.
+  allowance. `outside_window_spent` makes round 2 inherit what round 1 left; round 1 counts nothing
+  because it runs once (next bullet but one).
 - **A second round adds; it never subtracts.** `retrieve --round 2` caps its *additions* against a
   fresh budget and leaves round 1's pool whole. Re-capping the union would silently un-screen papers
   the agent had already scored, and `shortlist` would then reject the file it was handed.
+- **A stage that grows the pool runs once per round.** `expand`, `retrieve --round 2` and
+  `expand --round 2` read the pool they already grew, so a second run stacked a new set of
+  additions on the first: on 2026-12-01 a re-run of round-1 `expand` appended a second set, and
+  re-running the gap round's retrieval would have deleted its own batches. Each now exits 2 naming
+  what it found, and so does `retrieve` when later stages have run. `retrieve --restart` is the
+  one way back: once retrieval succeeds it deletes every later stage's CLI-owned files and resets
+  their manifest sections; `queries.json`, `screen.json` and `ranked.json` are never touched.
+  Self-repair (strip the expansion and re-run) was rejected: merges also enrich ids, abstracts and
+  authors, and that cannot be undone from the pool.
 - **Each round owns its batch family, its log and its manifest section.** `NN` / `xNN` / `rNN` /
   `xrNN`; `retrieval-r2.log.jsonl`; `Manifest.retrieval_round2`. `write_batches` clears only its own
   glob and `StageLog` truncates on entry, so sharing either would have quietly destroyed round 1's

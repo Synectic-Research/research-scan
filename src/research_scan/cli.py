@@ -17,6 +17,7 @@ import logging
 import os
 import platform
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import NoReturn
 
@@ -48,6 +49,7 @@ from research_scan.schema import (
     Defaults,
     Domain,
     Evidence,
+    Manifest,
     Profile,
     QueryPlan,
     Ranked,
@@ -289,12 +291,26 @@ def retrieve_(
     round_: int = typer.Option(
         1, "--round", min=1, max=2, help="2 runs the gap round: `queries.json.round2`, appended."
     ),
+    restart: bool = typer.Option(
+        False,
+        "--restart",
+        help=(
+            "Start the run over from retrieval: once retrieval succeeds, delete every later"
+            " stage's CLI-owned files. queries.json, screen.json and ranked.json are kept."
+        ),
+    ),
     json_output: bool = typer.Option(False, "--json", help="Machine-readable stdout."),
     quiet: bool = typer.Option(False, "--quiet", help="Silence the stderr log."),
     log_level: str = typer.Option("INFO", "--log-level", help="Stderr log level."),
     no_cache: bool = typer.Option(False, "--no-cache", help="Bypass the 7-day HTTP cache."),
 ) -> None:
     """Query every routed source, then dedup, filter, cap and write the screening batches."""
+    if restart and round_ == 2:
+        _fail(
+            "--restart starts a run over from round-1 retrieval; it cannot be used with --round 2",
+            json_output,
+            code=2,
+        )
     settings = config.load()
     log.configure(log_level, quiet=quiet, settings=settings)
     started = run.now()
@@ -320,6 +336,27 @@ def retrieve_(
             " write one or two queries per thin sub-criterion",
             json_output,
             code=2,
+        )
+    if round_ == 1 and not restart:
+        _refuse_rerun(
+            directory,
+            manifest,
+            run.AFTER_RETRIEVAL,
+            "this run already has results from later stages; retrieving again would leave them"
+            " describing a pool that no longer exists. To start the run over from retrieval, run"
+            " `research-scan retrieve --restart`: it deletes those CLI-owned files once retrieval"
+            " succeeds, and keeps queries.json, screen.json and ranked.json",
+            json_output,
+        )
+    if round_ == 2:
+        _refuse_rerun(
+            directory,
+            manifest,
+            (run.GAP_RETRIEVE, run.GAP_EXPAND),
+            "the gap round's retrieval already ran for this run; it runs once, and running it"
+            " again would replace its screening batches with an empty set. To redo it, start"
+            f" over: {_RESTART_HINT}",
+            json_output,
         )
 
     domain = run.resolve(plan.domain, manifest.defaults.domain)
@@ -369,6 +406,14 @@ def retrieve_(
                 stage_log.event("failed", error=str(exc))
                 _fail(str(exc), json_output, code=1)
             stage_log.event("http", **client.stats.to_dict())
+        # Only now, with a new pool on disk: a restart whose retrieval failed must not have
+        # already thrown the old run away.
+        cleared: list[str] = []
+        if restart:
+            manifest, cleared = run.clear(directory, manifest, run.AFTER_RETRIEVAL)
+            stage_log.event("restart", cleared=cleared)
+            if cleared:
+                logger.warning("restart: cleared %s", ", ".join(cleared))
 
     section = "retrieval" if round_ == 1 else "retrieval_round2"
     counts = (
@@ -399,6 +444,7 @@ def retrieve_(
         "per_query_hits": result.per_query_hits,
         "added": len(result.added),
         "batches": result.batches,
+        **({"cleared": cleared} if restart else {}),
         "abstract_ratio": round(result.stats.abstracts_present / len(result.candidates), 3)
         if result.candidates
         else 0.0,
@@ -438,6 +484,31 @@ def expand_(
                 new_cids |= {item.cid for item in run.read_model(path, ScreenBatch).items}
     except run.StageInputError as exc:
         _fail_stage(exc, json_output)
+
+    if round_ == 1:
+        graph_origins = any(
+            origin.relation in expand.GRAPH_RELATIONS
+            for candidate in candidates.candidates
+            for origin in candidate.origins
+        )
+        _refuse_rerun(
+            directory,
+            manifest,
+            (run.EXPAND, run.GAP_RETRIEVE, run.GAP_EXPAND),
+            "this run has already been expanded; running round-1 expansion again would add a"
+            f" second set of papers on top of the first. To redo it, start over: {_RESTART_HINT}",
+            json_output,
+            extra=["citation-graph origins in candidates.json"] if graph_origins else [],
+        )
+    else:
+        _refuse_rerun(
+            directory,
+            manifest,
+            (run.GAP_EXPAND,),
+            "the gap round's expansion already ran for this run; running it again would add a"
+            f" second set of papers and count them twice. To redo it, start over: {_RESTART_HINT}",
+            json_output,
+        )
 
     attribution = coverage_module.validate_criteria_hit(plan, screen)
     if not attribution.ok:
@@ -1269,6 +1340,31 @@ def _fail(message: str, json_output: bool, *, code: int) -> NoReturn:
     else:
         typer.echo(f"error: {message}", err=True)
     raise typer.Exit(code)
+
+
+_RESTART_HINT = "`research-scan retrieve --restart`, then screen and expand again"
+
+
+def _refuse_rerun(
+    directory: Path,
+    manifest: Manifest,
+    footprints: Sequence[run.Footprint],
+    message: str,
+    json_output: bool,
+    *,
+    extra: Sequence[str] = (),
+) -> None:
+    """Exit 2 when these stages already left something behind, naming what was found.
+
+    A stage that grows the pool reads the pool it already grew, so running it twice stacks a
+    second set of additions on the first. Refusing is the safe answer; `retrieve --restart` is the
+    one way back to a clean slate.
+    """
+    found = [*run.traces(directory, manifest, footprints), *extra]
+    if found:
+        _fail_stage(
+            run.StageInputError(message, lines=[f"found: {item}" for item in found]), json_output
+        )
 
 
 def _fail_stage(exc: run.StageInputError, json_output: bool) -> None:

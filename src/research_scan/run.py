@@ -14,7 +14,8 @@ from __future__ import annotations
 import calendar
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, TypeVar
@@ -269,6 +270,115 @@ def upsert_manifest(run_dir: Path, **sections: Any) -> Manifest:
     updated = manifest.model_copy(update=sections)
     write_manifest(run_dir, updated)
     return updated
+
+
+# --- re-running a stage ------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Footprint:
+    """What one stage leaves in a run directory, so a re-run can see it and a restart can undo it.
+
+    Logs are cleared on a restart but never count as state: a stage that failed leaves its log
+    and nothing else, and must stay free to run again.
+    """
+
+    files: tuple[str, ...] = ()
+    batches: tuple[str, ...] = ()  # screen-batch families: "x" is x01.json, x02.json, …
+    sections: tuple[str, ...] = ()  # Manifest fields
+    logs: tuple[str, ...] = ()
+    timestamps: tuple[str, ...] = ()  # `stamp` stage names
+
+
+EXPAND = Footprint(
+    files=("expanded.json",),
+    batches=("x",),
+    sections=("expansion",),
+    logs=("expansion.log.jsonl",),
+    timestamps=("expand",),
+)
+COVERAGE = Footprint(files=("coverage.json",), timestamps=("coverage",))
+GAP_RETRIEVE = Footprint(
+    batches=("r",),
+    sections=("retrieval_round2",),
+    logs=("retrieval-r2.log.jsonl",),
+    timestamps=("retrieve-r2",),
+)
+GAP_EXPAND = Footprint(
+    files=("expanded-round2.json",),
+    batches=("xr",),
+    sections=("expansion_round2",),
+    logs=("expansion-r2.log.jsonl",),
+    timestamps=("expand-r2",),
+)
+SHORTLIST = Footprint(files=("shortlist.json",), timestamps=("shortlist",))
+VERIFY = Footprint(sections=("verification",), logs=("verify.log.jsonl",), timestamps=("verify",))
+EMIT = Footprint(
+    files=("evidence.json", "evidence.md", "evidence.bib"),
+    sections=("emit",),
+    timestamps=("emit",),
+)
+
+#: Everything downstream of round-1 retrieval: what `retrieve --restart` clears. The agent's own
+#: files — `queries.json`, `screen.json`, `ranked.json` — are not in it and are never touched.
+AFTER_RETRIEVAL = (EXPAND, COVERAGE, GAP_RETRIEVE, GAP_EXPAND, SHORTLIST, VERIFY, EMIT)
+
+
+def _batch_files(run_dir: Path, family: str) -> list[Path]:
+    return sorted((run_dir / "screen-batches").glob(f"{family}[0-9][0-9].json"))
+
+
+def traces(run_dir: Path, manifest: Manifest, footprints: Sequence[Footprint]) -> list[str]:
+    """What these stages have left behind, as names an agent can read. Empty means none ran."""
+    found: list[str] = []
+    for footprint in footprints:
+        found += [name for name in footprint.files if (run_dir / name).exists()]
+        for family in footprint.batches:
+            batches = _batch_files(run_dir, family)
+            if batches:
+                found.append(f"screen-batches/{family}NN.json ({len(batches)})")
+        found += [
+            f"manifest.{section}"
+            for section in footprint.sections
+            if getattr(manifest, section) is not None
+        ]
+    return found
+
+
+def clear(
+    run_dir: Path, manifest: Manifest, footprints: Sequence[Footprint]
+) -> tuple[Manifest, list[str]]:
+    """Delete what these stages left and reset their manifest sections and timestamps.
+
+    Returns the manifest as written and what was removed, for the stage log. Only CLI-owned
+    files are named in a footprint, so nothing the agent wrote can be reached from here.
+    """
+    removed: list[str] = []
+    for footprint in footprints:
+        for name in (*footprint.files, *footprint.logs):
+            path = run_dir / name
+            if path.exists():
+                path.unlink()
+                removed.append(name)
+        for family in footprint.batches:
+            for path in _batch_files(run_dir, family):
+                path.unlink()
+                removed.append(f"screen-batches/{path.name}")
+        removed += [
+            f"manifest.{section}"
+            for section in footprint.sections
+            if getattr(manifest, section) is not None
+        ]
+    sections = {section: None for footprint in footprints for section in footprint.sections}
+    stages = {stage for footprint in footprints for stage in footprint.timestamps}
+    timestamps = {
+        key: value
+        for key, value in manifest.timestamps.items()
+        if key.rsplit(".", 1)[0] not in stages
+    }
+    updated = manifest.model_copy(update={**sections, "timestamps": timestamps})
+    write_manifest(run_dir, updated)
+    return updated, removed
 
 
 # --- parameter precedence ---------------------------------------------------

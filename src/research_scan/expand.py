@@ -48,6 +48,9 @@ log = logging.getLogger(__name__)
 DEFAULT_SEEDS = 15
 DEFAULT_MAX_NEW = 100
 DEFAULT_MAX_OUTSIDE_WINDOW = 20
+
+#: The origin relations only citation-graph expansion produces.
+GRAPH_RELATIONS = frozenset({Relation.references, Relation.citations, Relation.recommendations})
 REFERENCES_PER_SEED = 30
 CITATIONS_PER_SEED = 30
 RECOMMENDATIONS_LIMIT = 40
@@ -84,9 +87,9 @@ def outside_window_spent(run_dir: Path, round_: int) -> int:
     """Out-of-window admissions an *earlier* round already made (v0.2.1).
 
     The profile's `max_outside_window` is a total for the run, so the gap round gets what round 1
-    left rather than a second full allowance. Round 1 counts nothing — re-running it replaces its
-    own admissions rather than adding to them, and a stage that is not idempotent cannot be
-    re-run, which §14.8 requires.
+    left rather than a second full allowance. Round 1 counts nothing because it runs once: the
+    CLI refuses a second round-1 `expand`, and `retrieve --restart` clears its admissions with
+    everything else.
     """
     if round_ < 2:
         return 0

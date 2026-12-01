@@ -366,7 +366,9 @@ class Candidate(Model):
     cid: Cid = Field(
         description=(
             "First 12 hex of `sha1('<kind>:<value>')` for the highest-priority identifier"
-            " (doi > arxiv > pmid > normalised title+year). Stable across runs."
+            " (doi > arxiv > pmid > normalised title+year) the paper had when it entered the"
+            " pool. Fixed from then on: a later stage that adds a DOI to an arXiv-only paper"
+            " keeps its `cid`, because `screen.json` is keyed on it."
         )
     )
     title: str

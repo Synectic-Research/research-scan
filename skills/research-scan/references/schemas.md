@@ -111,7 +111,7 @@ One deduplicated work. The unit that flows from `retrieve` to `emit`.
 
 | Field | Type | Required | Default | Notes |
 |---|---|---|---|---|
-| `cid` | string | yes | — | First 12 hex of `sha1('<kind>:<value>')` for the highest-priority identifier (doi > arxiv > pmid > normalised title+year). Stable across runs. pattern `^[0-9a-f]{12}$` |
+| `cid` | string | yes | — | First 12 hex of `sha1('<kind>:<value>')` for the highest-priority identifier (doi > arxiv > pmid > normalised title+year) the paper had when it entered the pool. Fixed from then on: a later stage that adds a DOI to an arXiv-only paper keeps its `cid`, because `screen.json` is keyed on it. pattern `^[0-9a-f]{12}$` |
 | `title` | string | yes | — | — |
 | `abstract` | string or null | no | `null` | — |
 | `tldr` | string or null | no | `null` | Semantic Scholar's one-line summary, when present. |
@@ -248,7 +248,7 @@ A candidate carrying its screening score.
 
 | Field | Type | Required | Default | Notes |
 |---|---|---|---|---|
-| `cid` | string | yes | — | First 12 hex of `sha1('<kind>:<value>')` for the highest-priority identifier (doi > arxiv > pmid > normalised title+year). Stable across runs. pattern `^[0-9a-f]{12}$` |
+| `cid` | string | yes | — | First 12 hex of `sha1('<kind>:<value>')` for the highest-priority identifier (doi > arxiv > pmid > normalised title+year) the paper had when it entered the pool. Fixed from then on: a later stage that adds a DOI to an arXiv-only paper keeps its `cid`, because `screen.json` is keyed on it. pattern `^[0-9a-f]{12}$` |
 | `title` | string | yes | — | — |
 | `abstract` | string or null | no | `null` | — |
 | `tldr` | string or null | no | `null` | Semantic Scholar's one-line summary, when present. |
@@ -410,7 +410,7 @@ A candidate ⊕ its rerank ⊕ its verification ⊕ why it was selected. The shi
 
 | Field | Type | Required | Default | Notes |
 |---|---|---|---|---|
-| `cid` | string | yes | — | First 12 hex of `sha1('<kind>:<value>')` for the highest-priority identifier (doi > arxiv > pmid > normalised title+year). Stable across runs. pattern `^[0-9a-f]{12}$` |
+| `cid` | string | yes | — | First 12 hex of `sha1('<kind>:<value>')` for the highest-priority identifier (doi > arxiv > pmid > normalised title+year) the paper had when it entered the pool. Fixed from then on: a later stage that adds a DOI to an arXiv-only paper keeps its `cid`, because `screen.json` is keyed on it. pattern `^[0-9a-f]{12}$` |
 | `criteria` | object (string → integer (≥ 0, ≤ 3)) | yes | — | Sub-criterion id → 0–3. |
 | `overall` | integer | yes | — | Holistic 0–3, not an average of `criteria`. ≥ 0, ≤ 3 |
 | `evidence_level` | `systematic-review` · `meta-analysis` · `rct` · `prospective` · `observational` · `experimental` · `computational` · `qualitative` · `other` | yes | — | — |

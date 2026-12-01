@@ -19,7 +19,7 @@ from pathlib import Path
 
 from research_scan import run as run_module
 from research_scan.config import Settings
-from research_scan.dedup import deduplicate, title_similarity, with_cid
+from research_scan.dedup import deduplicate, merge_into_pool, title_similarity, with_cid
 from research_scan.http import HttpClient, auth_mode
 from research_scan.schema import (
     Anchor,
@@ -603,12 +603,10 @@ def run_retrieve(
         duration_s=round(time.monotonic() - started, 3),
     )
     if gap_round:
-        # Existing first, so round 1's order and cids are stable and its origins absorb anything
-        # the gap queries re-found.
-        known_cids = {candidate.cid for candidate in known}
-        merged, _ = deduplicate(known + capped)
-        additions = [c for c in merged if c.cid not in known_cids]
-        pool = [c for c in merged if c.cid in known_cids] + additions
+        # Round 1's pool keeps its order, cids and window tags, and its origins absorb anything the
+        # gap queries re-found (see `merge_into_pool`).
+        updated, additions, _ = merge_into_pool(known, capped)
+        pool = updated + additions
         _emit(on_event, "gap_round", known=len(known), added=len(additions))
     else:
         additions = capped

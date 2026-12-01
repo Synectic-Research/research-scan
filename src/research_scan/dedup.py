@@ -161,11 +161,16 @@ def with_cid(candidate: Candidate) -> Candidate:
     return normalised.model_copy(update={"cid": derive_cid(normalised)})
 
 
-def merge(existing: Candidate, incoming: Candidate) -> Candidate:
+def merge(existing: Candidate, incoming: Candidate, *, admitted: bool = False) -> Candidate:
     """Union of what both records knew, with the `cid` recomputed from the merged identifiers.
 
     Recomputing matters: an S2-only arXiv record that later merges with a DOI-bearing OpenAlex
     record must end up under the DOI's `cid`, not keep the arXiv one it was created with.
+
+    `admitted` says `existing` is already in a run's pool (see `merge_into_pool`). Its `cid` and
+    its `outside_window` tag are then fixed: the agent has scored that `cid`, and the stage that
+    admitted the paper decided its window. A later stage that finds it again adds what it knows
+    — identifiers, origins, a longer abstract — and changes neither.
     """
     ids = Ids(
         doi=existing.ids.doi or incoming.ids.doi,
@@ -194,9 +199,15 @@ def merge(existing: Candidate, incoming: Candidate) -> Candidate:
             "is_retracted": existing.is_retracted or incoming.is_retracted,
             "oa_url": existing.oa_url or incoming.oa_url,
             "origins": _merge_origins(existing.origins, incoming.origins),
-            "outside_window": existing.outside_window and incoming.outside_window,
+            "outside_window": (
+                existing.outside_window
+                if admitted
+                else existing.outside_window and incoming.outside_window
+            ),
         }
     )
+    if admitted:
+        return merged
     return merged.model_copy(update={"cid": derive_cid(merged)})
 
 
@@ -266,6 +277,80 @@ def deduplicate(candidates: list[Candidate]) -> tuple[list[Candidate], DedupRepo
     return kept, report
 
 
+def merge_into_pool(
+    pool: list[Candidate], incoming: list[Candidate]
+) -> tuple[list[Candidate], list[Candidate], DedupReport]:
+    """Fold a later stage's records into a pool the agent has already screened.
+
+    Returns `(pool, additions, report)`: the pool in its own order, same length and same cids,
+    with re-found papers enriched in place; then the genuinely new papers in first-seen order.
+
+    `deduplicate(pool + incoming)` looks equivalent and is not, in two ways that both lose a
+    screened `cid`. It re-derives every record's `cid`, so a pool paper that gained a DOI
+    since admission changes key; and it matches pool records against each other, so a record that
+    gained the identifier another pool record holds collapses into it. Here the pool is only
+    indexed — never re-keyed, never matched against itself — and each incoming record is matched
+    once, against the pool and the additions so far, exactly as `deduplicate` would match it.
+
+    Two things differ from `deduplicate`, and only where a pool paper was at stake. A pool
+    record's index entries are sticky, so no later record takes an identifier away from the pool.
+    And a final pass folds back any addition that ends up holding a pool paper's identifier — the
+    case where a DOI-only hit arrives first and a hit carrying both identifiers joins it, so the
+    addition is the pool paper under another key.
+    """
+    report = DedupReport(input_count=len(incoming))
+    kept = list(pool)
+    admitted = len(kept)
+    by_doi: dict[str, int] = {}
+    by_arxiv: dict[str, int] = {}
+    by_pmid: dict[str, int] = {}
+    for position, candidate in enumerate(kept):
+        _index(candidate, position, by_doi, by_arxiv, by_pmid, sticky_below=admitted)
+
+    for raw in incoming:
+        candidate = with_cid(raw)
+        index, reason = _find_match(candidate, kept, by_doi, by_arxiv, by_pmid)
+        if index is None:
+            kept.append(candidate)
+            _index(candidate, len(kept) - 1, by_doi, by_arxiv, by_pmid, sticky_below=admitted)
+            continue
+        report.record(reason)
+        kept[index] = merge(kept[index], candidate, admitted=index < admitted)
+        _index(kept[index], index, by_doi, by_arxiv, by_pmid, sticky_below=admitted)
+
+    homes: dict[str, int] = {}
+    for position, candidate in enumerate(kept[:admitted]):
+        for value in _identifiers(candidate):
+            homes.setdefault(value, position)
+    # To a fixed point: folding one addition can teach a pool record an identifier that an
+    # earlier-visited addition holds.
+    additions = kept[admitted:]
+    folded = True
+    while folded:
+        folded = False
+        remaining: list[Candidate] = []
+        for candidate in additions:
+            home = next((homes[v] for v in _identifiers(candidate) if v in homes), None)
+            if home is None:
+                remaining.append(candidate)
+                continue
+            report.record("pool")
+            kept[home] = merge(kept[home], candidate, admitted=True)
+            for value in _identifiers(kept[home]):
+                homes.setdefault(value, home)
+            folded = True
+        additions = remaining
+
+    return kept[:admitted], additions, report
+
+
+def _identifiers(candidate: Candidate) -> list[str]:
+    """Exact identifiers in match priority, tagged by kind so a DOI never meets a PMID."""
+    ids = candidate.ids
+    pairs = (("doi", ids.doi), ("arxiv", ids.arxiv), ("pmid", ids.pmid))
+    return [f"{kind}:{value}" for kind, value in pairs if value]
+
+
 def _find_match(
     candidate: Candidate,
     kept: list[Candidate],
@@ -308,10 +393,22 @@ def _index(
     by_doi: dict[str, int],
     by_arxiv: dict[str, int],
     by_pmid: dict[str, int],
+    *,
+    sticky_below: int = 0,
 ) -> None:
-    if candidate.ids.doi:
-        by_doi[candidate.ids.doi] = position
-    if candidate.ids.arxiv:
-        by_arxiv[candidate.ids.arxiv] = position
-    if candidate.ids.pmid:
-        by_pmid[candidate.ids.pmid] = position
+    """Point each identifier at `position`, unless a record below `sticky_below` holds it.
+
+    `deduplicate` leaves `sticky_below` at 0, so the latest holder wins, as it always has;
+    `merge_into_pool` passes the pool's length, so the pool keeps what it holds.
+    """
+    for value, index_map in (
+        (candidate.ids.doi, by_doi),
+        (candidate.ids.arxiv, by_arxiv),
+        (candidate.ids.pmid, by_pmid),
+    ):
+        if not value:
+            continue
+        held = index_map.get(value)
+        if held is not None and held < sticky_below:
+            continue
+        index_map[value] = position

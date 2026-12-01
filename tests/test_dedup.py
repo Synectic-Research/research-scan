@@ -259,3 +259,227 @@ def test_deduplicate_is_deterministic():
     first = [candidate.cid for candidate in dedup.deduplicate(candidates)[0]]
     second = [candidate.cid for candidate in dedup.deduplicate(candidates)[0]]
     assert first == second
+
+
+# --- merge_into_pool: a later stage folding into a screened pool (0.6.5) ----
+
+
+def test_a_pool_paper_that_gains_a_doi_keeps_the_cid_the_agent_scored():
+    """D5: re-keying an admitted paper orphans its screen score and re-admits it as 'new'."""
+    pool = [dedup.with_cid(make_candidate(title="Graph rewiring", arxiv="2401.00001"))]
+    refound = make_candidate(title="Graph rewiring", arxiv="2401.00001", doi="10.1000/rewire")
+
+    updated, additions, _ = dedup.merge_into_pool(pool, [refound])
+
+    assert additions == []
+    assert [c.cid for c in updated] == [pool[0].cid]
+    assert updated[0].ids.doi == "10.1000/rewire"  # it still learns the identifier
+    assert len(updated[0].origins) == 1  # identical origins collapse
+
+
+def test_a_frozen_cid_survives_a_later_stage_that_finds_nothing_about_it():
+    """The next stage must not re-derive an admitted cid, even when no incoming record matches."""
+    frozen = dedup.with_cid(make_candidate(title="Graph rewiring", arxiv="2401.00001"))
+    frozen = frozen.model_copy(
+        update={"ids": frozen.ids.model_copy(update={"doi": "10.1000/rewire"})}
+    )
+    assert frozen.cid != dedup.derive_cid(frozen)  # the state a 0.6.5 pool can hold
+
+    updated, additions, _ = dedup.merge_into_pool(
+        [frozen], [make_candidate(title="Unrelated", doi="10.1000/other")]
+    )
+
+    assert updated[0].cid == frozen.cid
+    assert [c.ids.doi for c in additions] == ["10.1000/other"]
+
+
+def test_two_pool_papers_never_collapse_into_each_other():
+    """A pool record that gained another pool record's identifier must not swallow it."""
+    alpha = dedup.with_cid(make_candidate(title="Alpha preprint", arxiv="2401.00002"))
+    beta = dedup.with_cid(
+        make_candidate(title="Beta journal version", doi="10.1000/beta", arxiv="2401.00002")
+    )
+    refound = make_candidate(
+        title="Alpha preprint", arxiv="2401.00002", source=SourceName.s2, query_id="Q9"
+    )
+
+    updated, additions, _ = dedup.merge_into_pool([alpha, beta], [refound])
+
+    assert [c.cid for c in updated] == [alpha.cid, beta.cid]
+    assert additions == []
+    assert len(updated[0].origins) == 2  # the re-find went to the first holder, alpha
+    assert updated[1] == beta
+
+
+def test_a_tagged_classic_keeps_its_tag_when_a_later_stage_finds_it_again():
+    """D2: graph hits arrive untagged, and `and` stripped the tag from every re-found classic."""
+    classic = dedup.with_cid(
+        make_candidate(title="Classic", doi="10.1000/classic", year=2001)
+    ).model_copy(update={"outside_window": True})
+    refound = make_candidate(
+        title="Classic",
+        doi="10.1000/classic",
+        year=2001,
+        origins=[
+            Origin(source=SourceName.s2, relation=Relation.references, seed_id="a" * 12, rank=0)
+        ],
+    )
+
+    updated, _, _ = dedup.merge_into_pool([classic], [refound])
+
+    assert updated[0].outside_window is True
+    assert len(updated[0].origins) == 2  # the re-find still counts as a seed link
+
+
+def test_an_in_window_pool_paper_is_not_tagged_by_a_re_find():
+    paper = dedup.with_cid(make_candidate(title="Recent", doi="10.1000/recent"))
+    tagged = make_candidate(
+        title="Recent", doi="10.1000/recent", source=SourceName.s2, query_id="Q9"
+    ).model_copy(update={"outside_window": True})
+
+    updated, additions, _ = dedup.merge_into_pool([paper], [tagged])
+
+    assert additions == []
+    assert len(updated[0].origins) == 2  # the re-find did merge
+    assert updated[0].outside_window is False
+
+
+def test_new_papers_still_dedup_among_themselves_and_upgrade_to_the_doi_cid():
+    """Only admitted records are frozen: a new arXiv hit that meets its DOI twin is one paper."""
+    pool = [dedup.with_cid(make_candidate(title="Pool paper", doi="10.1000/pool"))]
+    arxiv_hit = make_candidate(title="New paper", arxiv="2402.00003")
+    doi_hit = make_candidate(title="New paper", arxiv="2402.00003", doi="10.1000/new")
+
+    updated, additions, report = dedup.merge_into_pool(pool, [arxiv_hit, doi_hit])
+
+    assert updated == pool
+    assert len(additions) == 1
+    assert additions[0].cid == dedup.with_cid(make_candidate(doi="10.1000/new")).cid
+    assert report.merged_by == {"arxiv": 1}
+
+
+def test_merge_into_pool_matches_deduplicate_when_no_defect_applies():
+    """Zero drift: on a pool with no re-keying and no shared identifiers, both paths agree."""
+    pool, _ = dedup.deduplicate(
+        [
+            make_candidate(title="A", doi="10.1000/a"),
+            make_candidate(title="B", arxiv="2501.1"),
+        ]
+    )
+    incoming = [
+        make_candidate(title="A", doi="10.1000/a", source=SourceName.s2, query_id="Q9"),
+        make_candidate(title="C", doi="10.1000/c"),
+        make_candidate(title="C", doi="10.1000/c", source=SourceName.s2),
+    ]
+
+    merged, _ = dedup.deduplicate(pool + incoming)
+    updated, additions, _ = dedup.merge_into_pool(pool, incoming)
+
+    assert updated + additions == merged
+
+
+def test_a_doi_hit_then_a_bridging_hit_does_not_re_add_an_arxiv_pool_paper():
+    """The DOI-only hit arrives first and becomes an addition; the hit carrying both ids joins it.
+
+    Without the fold-back pass the addition is the pool paper under its DOI key.
+    """
+    pool = [dedup.with_cid(make_candidate(title="Preprint title", arxiv="2401.00001"))]
+    incoming = [
+        make_candidate(title="Journal title", doi="10.1000/vor", year=2025),
+        make_candidate(title="Journal title", doi="10.1000/vor", arxiv="2401.00001", year=2025),
+    ]
+
+    updated, additions, report = dedup.merge_into_pool(pool, incoming)
+
+    assert additions == []
+    assert updated[0].cid == pool[0].cid
+    assert updated[0].ids.doi == "10.1000/vor"
+    assert report.merged_by.get("pool") == 1
+
+
+def test_an_arxiv_hit_stranded_before_its_pool_paper_learns_the_arxiv_id_is_folded_back():
+    pool = [dedup.with_cid(make_candidate(title="Journal title", doi="10.1000/vor"))]
+    incoming = [
+        make_candidate(title="Preprint title", arxiv="2401.00001", year=2023),
+        make_candidate(title="Journal title", doi="10.1000/vor", arxiv="2401.00001"),
+    ]
+
+    updated, additions, _ = dedup.merge_into_pool(pool, incoming)
+
+    assert additions == []
+    assert updated[0].cid == pool[0].cid
+    assert updated[0].ids.arxiv == "2401.00001"
+
+
+def test_an_identifier_a_pool_paper_gains_is_matched_later_in_the_same_stage():
+    pool = [dedup.with_cid(make_candidate(title="Preprint title", arxiv="2401.00001"))]
+    incoming = [
+        make_candidate(title="Preprint title", arxiv="2401.00001", doi="10.1000/vor"),
+        make_candidate(title="A renamed journal version", doi="10.1000/vor", year=2026),
+    ]
+
+    updated, additions, report = dedup.merge_into_pool(pool, incoming)
+
+    assert additions == []
+    assert len(updated[0].origins) == 1  # identical default origins collapse
+    assert report.merged_by == {"arxiv": 1, "doi": 1}  # matched in the pass, not folded back
+
+
+def test_a_frozen_cid_is_matched_by_the_doi_it_gained_in_an_earlier_stage():
+    frozen = dedup.with_cid(make_candidate(title="Preprint title", arxiv="2401.00001"))
+    frozen = frozen.model_copy(update={"ids": frozen.ids.model_copy(update={"doi": "10.1000/vor"})})
+
+    updated, additions, _ = dedup.merge_into_pool(
+        [frozen], [make_candidate(title="Renamed", doi="10.1000/vor", year=2026, query_id="Q9")]
+    )
+
+    assert additions == []
+    assert updated[0].cid == frozen.cid
+    assert len(updated[0].origins) == 2
+
+
+def test_new_papers_merging_with_each_other_keep_the_in_window_rule():
+    """Only admitted records keep their tag; two new records still resolve in-window-wins."""
+    older = make_candidate(title="New paper", doi="10.1000/new").model_copy(
+        update={"outside_window": True}
+    )
+    newer = make_candidate(title="New paper", doi="10.1000/new", source=SourceName.s2)
+
+    _, additions, _ = dedup.merge_into_pool([], [older, newer])
+
+    assert [c.outside_window for c in additions] == [False]
+
+
+def test_additions_bridging_each_other_resolve_exactly_as_deduplicate_did():
+    """Zero drift among additions: the latest holder of an identifier still wins, as before."""
+    pool = [dedup.with_cid(make_candidate(title="Pool", doi="10.1000/pool"))]
+    incoming = [
+        make_candidate(title="Alpha", arxiv="2401.00001", query_id="Q1"),
+        make_candidate(title="Beta", doi="10.1000/beta", year=2020, query_id="Q2"),
+        make_candidate(
+            title="Beta", doi="10.1000/beta", arxiv="2401.00001", year=2020, query_id="Q3"
+        ),
+        make_candidate(title="Alpha", arxiv="2401.00001", query_id="Q4"),
+    ]
+
+    merged, _ = dedup.deduplicate(pool + incoming)
+    updated, additions, _ = dedup.merge_into_pool(pool, incoming)
+
+    assert updated + additions == merged
+
+
+def test_fold_back_runs_until_nothing_more_folds():
+    """A later addition teaches the pool record the identifier an earlier addition holds."""
+    pool = [dedup.with_cid(make_candidate(title="Pool paper", arxiv="2401.00001"))]
+    incoming = [
+        make_candidate(title="Stranded record", pmid="12345", year=2020),
+        make_candidate(title="Journal version", doi="10.1000/vor", year=2025),
+        make_candidate(title="Journal version", doi="10.1000/vor", pmid="12345", year=2025),
+        make_candidate(title="Journal version", doi="10.1000/vor", arxiv="2401.00001", year=2025),
+    ]
+
+    updated, additions, _ = dedup.merge_into_pool(pool, incoming)
+
+    assert additions == []
+    assert updated[0].cid == pool[0].cid
+    assert (updated[0].ids.doi, updated[0].ids.pmid) == ("10.1000/vor", "12345")

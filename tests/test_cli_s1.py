@@ -12,7 +12,7 @@ import respx
 from typer.testing import CliRunner
 
 from conftest import FIXTURES, load_fixture, plan_payload
-from research_scan import http, run
+from research_scan import dedup, http, run
 from research_scan.cli import app
 from research_scan.schema import CandidatesFile, Manifest, RunInfo
 from research_scan.sources import openalex as openalex_module
@@ -625,3 +625,56 @@ def test_a_gap_round_without_round2_queries_exits_two(workspace):
 
     assert result.exit_code == 2
     assert "round2" in result.stdout + result.stderr
+
+
+@respx.mock
+def test_the_gap_round_keeps_a_round_one_tag_when_it_re_finds_the_paper(workspace):
+    """D2 at the gap round: S2 answers the gap query with round 1's papers again."""
+    run_dir = prepare_run(workspace, round2=[GAP_QUERY])
+    mock_gap_round()
+    assert runner.invoke(app, ["retrieve", "--json", "--quiet"]).exit_code == 0
+    path = run_dir / "candidates.json"
+    pool = CandidatesFile.model_validate(json.loads(path.read_text()))
+    target = next(c for c in pool.candidates if any(o.source.value == "s2" for o in c.origins))
+    tagged = [
+        c.model_copy(update={"outside_window": True}) if c.cid == target.cid else c
+        for c in pool.candidates
+    ]
+    path.write_text(pool.model_copy(update={"candidates": tagged}).model_dump_json(by_alias=True))
+
+    result = runner.invoke(app, ["retrieve", "--round", "2", "--json", "--quiet"])
+
+    assert result.exit_code == 0, result.stdout + result.stderr
+    after = {c.cid: c for c in CandidatesFile.model_validate_json(path.read_text()).candidates}
+    assert len(after[target.cid].origins) > len(target.origins)  # it really was re-found
+    assert after[target.cid].outside_window is True
+    assert [c.cid for c in pool.candidates] == list(after)[: len(pool.candidates)]
+
+
+@respx.mock
+def test_the_gap_round_keeps_a_round_one_cid_when_the_re_find_brings_a_doi(workspace):
+    """D5 at the gap round: a pool paper keyed on its title gains a DOI and keeps its cid."""
+    run_dir = prepare_run(workspace, round2=[GAP_QUERY])
+    mock_gap_round()
+    assert runner.invoke(app, ["retrieve", "--json", "--quiet"]).exit_code == 0
+    path = run_dir / "candidates.json"
+    pool = CandidatesFile.model_validate(json.loads(path.read_text()))
+    target = next(c for c in pool.candidates if any(o.source.value == "s2" for o in c.origins))
+    doi = target.ids.doi
+    assert doi is not None
+    no_doi = dedup.with_cid(
+        target.model_copy(update={"ids": target.ids.model_copy(update={"doi": None})})
+    )
+    assert no_doi.cid != target.cid  # keyed on its title now, not its DOI
+    rewritten = [no_doi if c.cid == target.cid else c for c in pool.candidates]
+    path.write_text(
+        pool.model_copy(update={"candidates": rewritten}).model_dump_json(by_alias=True)
+    )
+
+    result = runner.invoke(app, ["retrieve", "--round", "2", "--json", "--quiet"])
+
+    assert result.exit_code == 0, result.stdout + result.stderr
+    after = CandidatesFile.model_validate_json(path.read_text()).candidates
+    holders = [c for c in after if c.ids.doi == doi]
+    assert [c.cid for c in holders] == [no_doi.cid]  # one paper, under the cid it was scored by
+    assert [c.cid for c in after][: len(rewritten)] == [c.cid for c in rewritten]

@@ -27,7 +27,7 @@ from pathlib import Path
 
 from research_scan import run as run_module
 from research_scan.config import Settings
-from research_scan.dedup import deduplicate, with_cid
+from research_scan.dedup import merge_into_pool
 from research_scan.http import auth_mode
 from research_scan.retrieve import apply_filters, write_batches
 from research_scan.schema import (
@@ -320,11 +320,9 @@ def run_expand(
     )
 
     # Dedup against what retrieval already had: an "addition" that is already in the pool is not
-    # new, it is another origin on a paper we know — and origin count is a ranking signal.
-    known_cids = {candidate.cid for candidate in existing}
-    merged, _ = deduplicate(list(existing) + [with_cid(candidate) for candidate in raw])
-    additions = [candidate for candidate in merged if candidate.cid not in known_cids]
-    updated_existing = [candidate for candidate in merged if candidate.cid in known_cids]
+    # new, it is another origin on a paper we know — and origin count is a ranking signal. The pool
+    # keeps its cids and window tags (see `merge_into_pool`): the agent has scored those cids.
+    updated_existing, additions, _ = merge_into_pool(list(existing), raw)
 
     kept, dropped_counts = apply_filters(
         additions,

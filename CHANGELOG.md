@@ -20,7 +20,7 @@ slot. Counts and how they were taken are in `docs/measurements.md`.
 - **Foundational papers keep their tag.** When expansion or the gap round found an out-of-window
   paper again, it lost its `outside_window` tag and was treated as current work. The paper was
   either a classic round 1 had admitted, or a pinned pre-window anchor that a seed cited. This hit
-  42 papers in 22 of 67 committed runs. In 10 of those runs only anchors were affected, and 9 of the
+  42 papers in 22 of the 67 runs in the maintainer's `research/scans/`. In 10 of those runs only anchors were affected, and 9 of the
   10 had no gap round. One smoke run emitted an affected paper. Candidate recall ignores the tag,
   so no golden-topic recall number moves.
 - **User-visible from this release:** a pre-window anchor that a seed cites stays foundational, as
@@ -30,7 +30,7 @@ slot. Counts and how they were taken are in `docs/measurements.md`.
   again with a DOI moved it to the DOI's `cid`. It came back as a new addition, and its screen
   score was orphaned. Two pool papers could also collapse into one when a later record linked their
   identifiers. Later stages now fold into the pool without re-keying it. This is reproduced in
-  tests; no committed run shows it.
+  tests; no local run shows it.
 - **The window has three sides.** Expansion tagged anything outside the window as foundational,
   including papers dated *after* its end. With a past `--to`, that let later papers into a
   retrospective scan, even the source paper itself.
@@ -67,7 +67,7 @@ slot. Counts and how they were taken are in `docs/measurements.md`.
 
 A patch release. Defaults are unchanged.
 - **Clean runs.** On a run where none of the defects fired, the pool and its screening batches are
-  identical: a differential check of the new merge against the old one on real committed pools
+  identical: a differential check of the new merge against the old one on 67 real local pools
   agreed every time.
 - **Window.** Across 37 runs whose window could be resolved, no tagged paper is dated after the
   window and none has a malformed date.

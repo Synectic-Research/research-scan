@@ -541,8 +541,8 @@ calls" still holds for every re-run that is allowed.
   `merge_into_pool`, which never re-derives an admitted cid, never matches pool records against
   each other and keeps their `outside_window` tags. `deduplicate(pool + incoming)` did all three:
   a DOI that arrived for an arXiv-only paper moved it to a new cid and orphaned its screen score,
-  and any out-of-window paper a later stage found again lost its tag — 42 papers in 22 of 67
-  committed runs, in 10 of them only pinned anchors that a seed cited (`docs/measurements.md`).
+  and any out-of-window paper a later stage found again lost its tag — 42 papers in 22 of the 67
+  local runs, in 10 of them only pinned anchors that a seed cited (`docs/measurements.md`).
 - **Each round owns its batch family, its log and its manifest section.** `NN` / `xNN` / `rNN` /
   `xrNN`; `retrieval-r2.log.jsonl`; `Manifest.retrieval_round2`. `write_batches` clears only its own
   glob and `StageLog` truncates on entry, so sharing either would have quietly destroyed round 1's

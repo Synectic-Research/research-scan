@@ -1362,7 +1362,10 @@ def _fail(message: str, json_output: bool, *, code: int) -> NoReturn:
     raise typer.Exit(code)
 
 
-_RESTART_HINT = "`research-scan retrieve --restart`, then screen and expand again"
+_RESTART_HINT = (
+    "`research-scan retrieve --restart` (remove any `round2` from queries.json first),"
+    " then screen and expand again"
+)
 
 
 def _refuse_rerun(

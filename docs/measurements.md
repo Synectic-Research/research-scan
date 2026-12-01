@@ -1102,7 +1102,9 @@ the same evidence cannot yet call equal — that a cost bar would have waved thr
 
 A scan on 2026-12-01 (`research/scans/2026-12-01-derivation-verification`) reported three defects
 in how a run's pool is kept. The reviews of the fixes found two more. These are the counts behind
-the CHANGELOG, each with the method that produced it, run over the committed `research/scans/`.
+the CHANGELOG, each with the method that produced it, run over the maintainer's local
+`research/scans/` (most run directories are not tracked in git, so the counts cannot be re-derived
+from a clone).
 
 ### MEASURED — how often each defect fired
 
@@ -1120,7 +1122,7 @@ the CHANGELOG, each with the method that produced it, run over the committed `re
     `shortlist.in_window`.
   - Candidate recall reads no tag, so no recall number moves.
 - **cid re-keyed (D5).**
-  - Reproduced in tests; no committed run shows it, since no admitted batch cid is missing from its
+  - Reproduced in tests; no local run shows it, since no admitted batch cid is missing from its
     pool.
   - A first heuristic count of "9 additions in 7 runs" was wrong: those were expansion papers that
     gap queries found again later, which is a legitimate merge.
@@ -1133,7 +1135,7 @@ the CHANGELOG, each with the method that produced it, run over the committed `re
 
 ### MEASURED — the new merge moves nothing where no defect applies
 
-- Method: for each of the 67 committed pools, three trials. Each trial splits off the last 10–30
+- Method: for each of the 67 local pools, three trials. Each trial splits off the last 10–30
   records as incoming, adds 10 copies of earlier records carrying a new citation origin, shuffles,
   and compares `merge_into_pool(head, incoming)` with the old `deduplicate(head + incoming)`.
 - Result: 201 of 201 trials identical, in order, cids, tags and origins.

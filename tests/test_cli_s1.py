@@ -707,6 +707,7 @@ def _leave_later_stages(run_dir: Path) -> None:
         manifest.model_copy(
             update={
                 "retrieval_round2": manifest.retrieval,
+                "counts": manifest.counts.model_copy(update={"expanded": 5, "shortlisted": 9}),
                 "timestamps": {
                     **manifest.timestamps,
                     "expand.started_at": "x",
@@ -759,6 +760,7 @@ def test_restart_clears_every_later_stage_and_keeps_the_agents_files(workspace):
     assert run.traces(run_dir, manifest, run.AFTER_RETRIEVAL) == []
     assert not (run_dir / "expansion.log.jsonl").exists()  # logs go too
     assert manifest.retrieval is not None
+    assert (manifest.counts.expanded, manifest.counts.shortlisted) == (0, 0)
     assert not any(key.startswith(("expand", "shortlist")) for key in manifest.timestamps)
     assert "retrieve.started_at" in manifest.timestamps
     for name, text in AGENT_FILES.items():
@@ -829,3 +831,18 @@ def test_the_manifest_records_the_window_and_domain_retrieval_actually_used(work
         "start": "2024-01-01",
         "end": "2024-12-31",
     }
+
+
+@respx.mock
+def test_restart_refuses_while_queries_json_still_carries_gap_queries(workspace):
+    """`coverage` reads `round2` as the round, so a restarted pool would get no gap advice."""
+    run_dir = prepare_run(workspace, round2=[GAP_QUERY])
+    mock_gap_round()
+    assert runner.invoke(app, ["retrieve", "--json", "--quiet"]).exit_code == 0
+    _leave_later_stages(run_dir)
+
+    result = runner.invoke(app, ["retrieve", "--restart", "--json", "--quiet"])
+
+    assert result.exit_code == 2
+    assert "Remove `round2`" in json.loads(result.stderr)["error"]
+    assert (run_dir / "expanded.json").exists()  # nothing was cleared

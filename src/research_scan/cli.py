@@ -338,6 +338,15 @@ def retrieve_(
             json_output,
             code=2,
         )
+    if restart and plan.round2:
+        _fail(
+            "queries.json still carries `round2` gap queries, written against the old pool's"
+            " coverage; `coverage` would read them as a second round and give no gap-round"
+            " advice. Remove `round2` from queries.json, then run `research-scan retrieve"
+            " --restart` again",
+            json_output,
+            code=2,
+        )
     if round_ == 1 and not restart:
         _refuse_rerun(
             directory,
@@ -1271,6 +1280,8 @@ def _render_retrieve(payload: dict) -> str:
         f"batches   {len(payload['batches'])} × ≤25 in screen-batches/",
         f"cost      ${stats['cost_estimate_usd']:.4f} in {stats['duration_s']:.1f}s",
     ]
+    if "cleared" in payload:
+        lines.append(f"restart   cleared {', '.join(payload['cleared']) or 'nothing'}")
     return "\n".join(lines)
 
 

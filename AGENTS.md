@@ -311,6 +311,8 @@ From V1.1: `ScreenScore.criteria_hit`, `QueryType.gap`, `Query.target_criterion`
 `QueryPlan.round2`, the five coverage models (`CoverageFile`, `CoverageRound`, `CriterionCoverage`,
 `QueryYield`, `SeedPrecision`), and `Manifest.retrieval_round2` / `.expansion_round2` — all additive,
 so every pre-v0.2 run file still validates.
+From v0.6.5: `WindowBounds`, `RetrievalStats.window` / `.domain`, `ExpansionStats.window` and
+`ExpansionDropped.window` — additive too; all 68 earlier manifests in this repo still validate.
 `shortlist --max-outside-window` defaults to 12, not the spec's 5 — the smaller cap discarded
 screened-3 classics before reranking, demonstrated on the golden set.
 

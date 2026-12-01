@@ -608,6 +608,7 @@ def test_the_gap_round_records_its_own_manifest_section_and_log(workspace):
 
     manifest = Manifest.model_validate(json.loads((run_dir / "manifest.json").read_text()))
     assert manifest.retrieval_round2 is not None
+    assert manifest.retrieval_round2.window == round_one.retrieval.window is not None
     assert manifest.retrieval == round_one.retrieval  # round 1's section is never replaced
     assert manifest.counts.retrieved > round_one.counts.retrieved
     assert "retrieve-r2.started_at" in manifest.timestamps
@@ -808,3 +809,23 @@ def test_the_gap_round_refuses_to_run_twice_and_keeps_its_batches(workspace):
     assert result.exit_code == 2
     assert "found: manifest.retrieval_round2" in json.loads(result.stderr)["errors"]
     assert sorted(p.name for p in (run_dir / "screen-batches").glob("r*.json")) == batches
+
+
+@respx.mock
+def test_the_manifest_records_the_window_and_domain_retrieval_actually_used(workspace):
+    """D3: `defaults` held init's values while queries.json overrode them, and nothing said so."""
+    run_dir = prepare_run(workspace, window={"from": "2024-01", "to": "2024-12"}, domain="general")
+    mock_both_sources()
+
+    result = runner.invoke(app, ["retrieve", "--json", "--quiet"])
+
+    assert result.exit_code == 0, result.stdout + result.stderr
+    printed = json.loads(result.stdout)["retrieval"]
+    assert (printed["domain"], printed["window"]["end"]) == ("general", "2024-12-31")
+    manifest = Manifest.model_validate(json.loads((run_dir / "manifest.json").read_text()))
+    assert manifest.defaults.domain.value == "behavioral"  # init's record is left alone
+    assert manifest.retrieval.domain.value == "general"
+    assert manifest.retrieval.window.model_dump(mode="json") == {
+        "start": "2024-01-01",
+        "end": "2024-12-31",
+    }

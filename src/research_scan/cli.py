@@ -57,6 +57,7 @@ from research_scan.schema import (
     ScreenFile,
     SourceName,
     Window,
+    WindowBounds,
 )
 from research_scan.sources.crossref import CrossrefSource
 from research_scan.sources.openalex import OpenAlexSource
@@ -415,6 +416,10 @@ def retrieve_(
             if cleared:
                 logger.warning("restart: cleared %s", ", ".join(cleared))
 
+    # What this retrieval actually ran with, beside what `init` was given (`manifest.defaults`).
+    stats = result.stats.model_copy(
+        update={"window": WindowBounds(start=bounds[0], end=bounds[1]), "domain": domain}
+    )
     section = "retrieval" if round_ == 1 else "retrieval_round2"
     counts = (
         result.counts
@@ -432,14 +437,14 @@ def retrieve_(
         timestamps=run.stamp(
             manifest.timestamps, "retrieve" if round_ == 1 else "retrieve-r2", started, run.now()
         ),
-        **{section: result.stats},
+        **{section: stats},
     )
 
     payload = {
         "ok": True,
         "run_dir": str(directory),
         "round": round_,
-        "retrieval": result.stats.model_dump(mode="json"),
+        "retrieval": stats.model_dump(mode="json"),
         "counts": counts.model_dump(mode="json"),
         "per_query_hits": result.per_query_hits,
         "added": len(result.added),
@@ -570,7 +575,11 @@ def expand_(
         timestamps=run.stamp(
             manifest.timestamps, "expand" if round_ == 1 else "expand-r2", started, run.now()
         ),
-        **{("expansion" if round_ == 1 else "expansion_round2"): result.stats},
+        **{
+            ("expansion" if round_ == 1 else "expansion_round2"): result.stats.model_copy(
+                update={"window": WindowBounds(start=window[0], end=window[1])}
+            )
+        },
     )
 
     payload = {

@@ -485,12 +485,23 @@ The one-line audit trail printed in the ScanSummary.
 
 | Field | Type | Required | Default | Notes |
 |---|---|---|---|---|
+| `window` | [WindowBounds](#windowbounds) or null | no | `null` | The window this retrieval filtered against, resolved flag > `queries.json` > `manifest.defaults`. `defaults` keeps what `init` was given. |
+| `domain` | `behavioral` · `cs` · `biomed` · `general` or null | no | `null` | The resolved domain, which routes the sources unless `--sources` overrides it; `per_source` names the sources actually queried. |
 | `per_source` | object (string → [SourceStats](#sourcestats)) | no | empty | — |
 | `deduped_remaining` | integer | no | `0` | Candidates left immediately after dedup, before the §8.3 filters and the §8.4 cap. `Counts.deduped` is the *post-cap* pool and is usually smaller. |
 | `abstracts_present` | integer | no | `0` | Candidates carrying an abstract; the S1 gate wants ≥ 80 %. |
 | `dropped` | [RetrievalDropped](#retrievaldropped) | no | all defaults | — |
 | `cost_estimate_usd` | number | no | `0.0` | OpenAlex reports this per call. |
 | `duration_s` | number | no | `0.0` | — |
+
+### WindowBounds
+
+The publication window a stage filtered against, as the days it resolved to.
+
+| Field | Type | Required | Default | Notes |
+|---|---|---|---|---|
+| `start` | date | yes | — | — |
+| `end` | date | yes | — | Inclusive. A window with no `to` resolves to the day the stage ran. |
 
 ### RetrievalDropped
 
@@ -517,6 +528,7 @@ The one-line audit trail printed in the ScanSummary.
 
 | Field | Type | Required | Default | Notes |
 |---|---|---|---|---|
+| `window` | [WindowBounds](#windowbounds) or null | no | `null` | The window this expansion tagged and dropped against. |
 | `seeds` | integer | no | `0` | — |
 | `added` | integer | no | `0` | — |
 | `added_outside_window` | integer | no | `0` | — |

@@ -12,6 +12,7 @@ actionable `exit 2`, not as a silently ignored field.
 
 from __future__ import annotations
 
+import datetime as dt
 import enum
 import json
 import types
@@ -676,7 +677,30 @@ class RetrievalDropped(Model):
     cap: int = 0
 
 
+class WindowBounds(Model):
+    """The publication window a stage filtered against, as the days it resolved to."""
+
+    start: dt.date
+    end: dt.date = Field(
+        description="Inclusive. A window with no `to` resolves to the day the stage ran."
+    )
+
+
 class RetrievalStats(Model):
+    window: WindowBounds | None = Field(
+        default=None,
+        description=(
+            "The window this retrieval filtered against, resolved flag > `queries.json` >"
+            " `manifest.defaults`. `defaults` keeps what `init` was given."
+        ),
+    )
+    domain: Domain | None = Field(
+        default=None,
+        description=(
+            "The resolved domain, which routes the sources unless `--sources` overrides it;"
+            " `per_source` names the sources actually queried."
+        ),
+    )
     per_source: dict[str, SourceStats] = Field(default_factory=dict)
     deduped_remaining: int = Field(
         default=0,
@@ -694,6 +718,9 @@ class RetrievalStats(Model):
 
 
 class ExpansionStats(Model):
+    window: WindowBounds | None = Field(
+        default=None, description="The window this expansion tagged and dropped against."
+    )
     seeds: int = 0
     added: int = 0
     added_outside_window: int = 0
@@ -1005,6 +1032,7 @@ MODELS: dict[str, type[BaseModel]] = {
     "RunInfo": RunInfo,
     "Defaults": Defaults,
     "Window": Window,
+    "WindowBounds": WindowBounds,
     "QueryPlan": QueryPlan,
     "SubCriterion": SubCriterion,
     "Query": Query,
@@ -1112,6 +1140,7 @@ SECTIONS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "Manifest",
             "Counts",
             "RetrievalStats",
+            "WindowBounds",
             "RetrievalDropped",
             "SourceStats",
             "ExpansionStats",

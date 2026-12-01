@@ -824,3 +824,18 @@ def _expansion_stats():
     from research_scan.schema import ExpansionStats
 
     return ExpansionStats(seeds=1, added=0, added_outside_window=0, duration_s=0.0)
+
+
+@respx.mock
+def test_the_manifest_records_the_window_expansion_actually_used(workspace):
+    seed = candidate_payload("seed")
+    run_dir = make_run(workspace, [seed], screen=screen_payload((seed["cid"], 3)))
+    _mock_one_citation()
+
+    assert runner.invoke(app, ["expand", "--json", "--quiet"]).exit_code == 0
+
+    manifest = Manifest.model_validate(json.loads((run_dir / "manifest.json").read_text()))
+    assert manifest.expansion.window.model_dump(mode="json") == {
+        "start": "2023-08-01",
+        "end": FROZEN_TODAY.isoformat(),  # no `to`: the day the stage ran
+    }

@@ -787,3 +787,39 @@ def test_a_graph_hit_dated_after_the_window_is_dropped_and_counted(prepared):
     assert result.stats.dropped.window == 1
     pool = json.loads((run_dir / "candidates.json").read_text())["candidates"]
     assert [c["cid"] for c in pool] == [seed.cid]
+
+
+def test_a_pinned_pre_window_anchor_a_seed_cites_stays_foundational(prepared):
+    """D2 in round 1: retrieval tags the anchor; a seed's references used to strip the tag."""
+    run_dir, info, seed = prepared
+    anchor = with_cid(
+        make_candidate(
+            title="Save More Tomorrow",
+            doi="10.1086/380085",
+            year=2004,
+            publication_date="2004-02-01",
+            origins=[Origin(source=SourceName.openalex, relation=Relation.anchor, rank=0)],
+        )
+    ).model_copy(update={"outside_window": True})
+    cited = graph_candidate(
+        "Save More Tomorrow", seed.cid, Relation.references, doi="10.1086/380085", year=2004
+    )
+
+    expand.run_expand(
+        run_dir,
+        info,
+        make_plan(),
+        [seed, anchor],
+        screen_of(**{seed.cid: 3, anchor.cid: 3}),
+        FakeGraph(references={seed.cid: [cited]}),
+        FakeGraph(),
+        settings=settings_for(S2_API_KEY="fake-s2-key-wxyz"),
+        window=WINDOW,
+        options=expand.ExpandOptions(),
+        anchor=ANCHOR,
+    )
+
+    written = {
+        c["cid"]: c for c in json.loads((run_dir / "candidates.json").read_text())["candidates"]
+    }
+    assert written[anchor.cid]["outside_window"] is True

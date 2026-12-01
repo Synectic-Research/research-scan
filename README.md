@@ -429,9 +429,11 @@ returns the last response rather than raising — a bad status is data. Graph ex
 OpenAlex's bare-id reference list, which works but cannot be ranked (ordering it would cost a
 metadata fetch per reference), so expansion recall drops. `expansion.log.jsonl` records it per call.
 
-**A stage exits 2.** An agent-written file failed validation. The error lists every offending path;
-unknown keys are rejected everywhere, so a typo surfaces instead of being swallowed. Fix the file and
-re-run that stage.
+**A stage exits 2.** Either an agent-written file failed validation, or the stage already ran. In the
+first case the error lists every offending path; unknown keys are rejected everywhere, so a typo
+surfaces instead of being swallowed. Fix the file and re-run that stage. In the second, the error
+lists what the earlier run left (`found: expanded.json`, …): re-running will not help, and
+`research-scan retrieve --restart` starts the run over.
 
 **`research-scan mcp` cannot import the server.** `fastmcp` is a core dependency, so this means an
 incomplete install rather than a missing option — reinstall with `uv tool install research-scan`.

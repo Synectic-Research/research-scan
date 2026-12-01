@@ -477,6 +477,15 @@ preflight with exit 3 although every source probe passed. The config check now p
 and says so; the cache path, which every scan writes, keeps the write probe. Verified in a real
 Codex sandbox: `config path` OK (read-only), `cache path` OK, exit 0.
 
+**§14.8 and §11's "stages are idempotent" are narrowed, from v0.6.5, to the stages that do not
+grow the pool.** `coverage`, `shortlist`, `verify` and `emit` re-run with identical results, and so
+does `retrieve` until a later stage has run. `expand`, `retrieve --round 2` and `expand --round 2`
+read the pool they grew, so a second run stacked new additions on the first; each now exits 2
+naming what it found, and `retrieve` does too once a later stage exists. That widens §6's exit 2
+from "fix the file" to "fix the file, or start over": `retrieve --restart` clears every later
+stage's CLI-owned state once retrieval succeeds. §14.8's "an unchanged re-run makes no network
+calls" still holds for every re-run that is allowed.
+
 ## Patterns
 
 - **Files are the interface.** Every stage reads and writes JSON in the run directory, validated
@@ -532,7 +541,8 @@ Codex sandbox: `config path` OK (read-only), `cache path` OK, exit 0.
   `merge_into_pool`, which never re-derives an admitted cid, never matches pool records against
   each other and keeps their `outside_window` tags. `deduplicate(pool + incoming)` did all three:
   a DOI that arrived for an arXiv-only paper moved it to a new cid and orphaned its screen score,
-  and a classic found again by the gap round lost its tag.
+  and any out-of-window paper a later stage found again lost its tag — 42 papers in 22 of 67
+  committed runs, in 10 of them only pinned anchors that a seed cited (`docs/measurements.md`).
 - **Each round owns its batch family, its log and its manifest section.** `NN` / `xNN` / `rNN` /
   `xrNN`; `retrieval-r2.log.jsonl`; `Manifest.retrieval_round2`. `write_batches` clears only its own
   glob and `StageLog` truncates on entry, so sharing either would have quietly destroyed round 1's
@@ -543,8 +553,9 @@ Codex sandbox: `config path` OK (read-only), `cache path` OK, exit 0.
   is not "good enough to emit". When no review clears the floor the slot goes to the next in-window
   candidate, and on topic 1 that swapped an off-topic meta-analysis for a golden-set paper.
 - **Anchors pin, filters yield.** Papers the brief names go in `queries.json.anchors`; they bypass
-  the §8.3 filters and §8.4 cap (window tags them), always seed expansion, and an unresolved anchor
-  is warned about, never silently dropped.
+  the §8.3 filters and §8.4 cap (the window tags one dated before it; one dated after it is kept
+  untagged and warned about), always seed expansion, and an unresolved anchor is warned about,
+  never silently dropped.
 - **Per-registrar DOI handling extends to identification.** A DOI-less record is identified via
   Crossref bibliographic search, accepted only at title ratio ≥ 95 and year ±1 — verified live that
   the search returns same-author-different-paper items, so the tight gate is the feature.

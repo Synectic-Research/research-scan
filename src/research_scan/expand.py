@@ -5,7 +5,8 @@ The research this tool is built on is unanimous that multi-query search alone is
 ceiling and graph traversal is what breaks it (§2, findings 1 and 3). Three moves per run:
 
 * **references** of each seed — where the seed's own argument came from, so this is where the
-  foundational papers live. Their dates are *tagged* `outside_window`, never dropped.
+  foundational papers live. A date before the window is *tagged* `outside_window`, never
+  dropped; one after the window's end is dropped and counted, since it is never foundational.
 * **citations** of each seed, newest first and inside the window — who has answered it since.
 * **recommendations** for the whole seed set in one call — S2's "papers like these".
 

@@ -526,6 +526,11 @@ Codex sandbox: `config path` OK (read-only), `cache path` OK, exit 0.
   their manifest sections; `queries.json`, `screen.json` and `ranked.json` are never touched.
   Self-repair (strip the expansion and re-run) was rejected: merges also enrich ids, abstracts and
   authors, and that cannot be undone from the pool.
+- **A paper's cid is fixed once it is in the pool.** Later stages fold into the pool through
+  `merge_into_pool`, which never re-derives an admitted cid, never matches pool records against
+  each other and keeps their `outside_window` tags. `deduplicate(pool + incoming)` did all three:
+  a DOI that arrived for an arXiv-only paper moved it to a new cid and orphaned its screen score,
+  and a classic found again by the gap round lost its tag.
 - **Each round owns its batch family, its log and its manifest section.** `NN` / `xNN` / `rNN` /
   `xrNN`; `retrieval-r2.log.jsonl`; `Manifest.retrieval_round2`. `write_batches` clears only its own
   glob and `StageLog` truncates on entry, so sharing either would have quietly destroyed round 1's

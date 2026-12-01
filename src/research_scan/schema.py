@@ -468,6 +468,13 @@ class ExpansionDropped(Model):
     retracted: int = 0
     must_not: int = 0
     type: int = Field(default=0, description="Paratext, errata and datasets reached via the graph.")
+    window: int = Field(
+        default=0,
+        description=(
+            "Dated after the window's end. Earlier papers are tagged `outside_window`, never"
+            " dropped; a later one is never foundational, and on a past `--to` it would leak."
+        ),
+    )
     cap: int = 0
 
 

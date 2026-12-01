@@ -231,6 +231,7 @@ Citation-graph expansion, then the ordered cut handed to the rerank step.
 | `retracted` | integer | no | `0` | — |
 | `must_not` | integer | no | `0` | — |
 | `type` | integer | no | `0` | Paratext, errata and datasets reached via the graph. |
+| `window` | integer | no | `0` | Dated after the window's end. Earlier papers are tagged `outside_window`, never dropped; a later one is never foundational, and on a past `--to` it would leak. |
 | `cap` | integer | no | `0` | — |
 
 ### Shortlist

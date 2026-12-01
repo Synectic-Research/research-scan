@@ -335,6 +335,7 @@ def run_expand(
         retracted=dropped_counts.retracted,
         must_not=dropped_counts.must_not,
         type=dropped_counts.type,
+        window=dropped_counts.window,
     )
 
     in_window = rank_additions([c for c in kept if not c.outside_window], anchor.year)

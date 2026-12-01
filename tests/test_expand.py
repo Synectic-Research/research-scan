@@ -754,3 +754,36 @@ def test_a_tagged_classic_found_again_by_expansion_stays_tagged(prepared):
     }
     assert written[classic.cid]["outside_window"] is True
     assert len(written[classic.cid]["origins"]) == 2
+
+
+def test_a_graph_hit_dated_after_the_window_is_dropped_and_counted(prepared):
+    """D4: S2 recommendations take no window, so a later paper used to arrive as foundational."""
+    run_dir, info, seed = prepared
+    later = graph_candidate(
+        "From the scan's future",
+        seed.cid,
+        Relation.recommendations,
+        doi="10.1000/later",
+        year=2027,
+        publication_date="2027-01-10",
+    )
+
+    result = expand.run_expand(
+        run_dir,
+        info,
+        make_plan(),
+        [seed],
+        screen_of(**{seed.cid: 3}),
+        FakeGraph(recommendations=[later]),
+        FakeGraph(),
+        settings=settings_for(S2_API_KEY="fake-s2-key-wxyz"),
+        window=WINDOW,
+        options=expand.ExpandOptions(),
+        anchor=ANCHOR,
+    )
+
+    assert result.expanded.added == [] and result.expanded.added_outside_window == []
+    assert result.expanded.dropped.window == 1
+    assert result.stats.dropped.window == 1
+    pool = json.loads((run_dir / "candidates.json").read_text())["candidates"]
+    assert [c["cid"] for c in pool] == [seed.cid]

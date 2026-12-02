@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import sqlite3
+import tomllib
+from pathlib import Path
 
 import httpx
 import pytest
 import respx
 
-from research_scan import config, http
+from research_scan import __version__, config, http
 
 WORKS = "https://api.openalex.org/works"
 
@@ -307,3 +309,16 @@ def test_semantic_scholar_is_throttled_harder_without_a_key(settings, monkeypatc
 
     assert keyed["api.semanticscholar.org"] == 1.0
     assert anonymous["api.semanticscholar.org"] > keyed["api.semanticscholar.org"]
+
+
+def test_user_agent_contact_url_is_the_published_repository(settings) -> None:
+    pyproject = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text())
+    assert pyproject["project"]["urls"]["Repository"] == http.REPOSITORY_URL
+    assert http.user_agent(settings) == (
+        f"research-scan/{__version__} (+{http.REPOSITORY_URL}) mailto:me@example.com"
+    )
+
+
+def test_user_agent_without_mailto_is_the_bare_form(settings, monkeypatch) -> None:
+    monkeypatch.delenv("OPENALEX_MAILTO")
+    assert http.user_agent(config.load()) == f"research-scan/{__version__} (+{http.REPOSITORY_URL})"

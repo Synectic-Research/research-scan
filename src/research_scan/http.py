@@ -98,9 +98,13 @@ def auth_mode(settings: Settings, source: str) -> str:
     return "anon"
 
 
+#: The contact URL every request carries; a test ties it to `[project.urls].Repository`.
+REPOSITORY_URL = "https://github.com/Synectic-Research/research-scan"
+
+
 def user_agent(settings: Settings) -> str:
     """Crossref's polite pool and OpenAlex both key off a contactable User-Agent."""
-    base = f"research-scan/{__version__} (+https://github.com/research-scan)"
+    base = f"research-scan/{__version__} (+{REPOSITORY_URL})"
     mailto = settings.openalex_mailto
     return f"{base} mailto:{mailto}" if mailto else base
 

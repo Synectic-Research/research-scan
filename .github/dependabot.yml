@@ -7,3 +7,22 @@ updates:
     directory: /
     schedule:
       interval: weekly
+
+  # uv.lock pins what CI tests; pyproject.toml's ranges are what a PyPI install resolves. With no
+  # entry here the lock fell behind: typer 0.27.1 was locked while a fresh install got 0.29.3.
+  # lockfile-only moves direct dependencies within their declared ranges and never edits
+  # pyproject.toml, whose ranges and exact pins (fastmcp, uvicorn) are the published dependency
+  # contract. The cooldown keeps a release out of the lock until it has been public for a week.
+  # drivers/ keeps its own lock and is not covered. Known gap: under lockfile-only Dependabot may
+  # open no security PR for a transitive-only dependency (dependabot-core #16449), and never for
+  # the exact pins; the alert still fires, and the fix is a manual `uv lock --upgrade-package`.
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly
+    versioning-strategy: lockfile-only
+    cooldown:
+      default-days: 7
+    groups:
+      locked-dependencies:
+        patterns: ["*"]
